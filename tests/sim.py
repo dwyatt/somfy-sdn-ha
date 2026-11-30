@@ -25,7 +25,6 @@ class SimMotor:
     pos: int = 0
     target: int | None = None
     direction: int = sdn.Direction.UNKNOWN
-    moveto_ip_zero_based: bool = False
     received: list[Frame] = field(default_factory=list)
     ips: dict[int, int] = field(default_factory=dict)  # 1-based index -> pulses
 
@@ -107,10 +106,9 @@ class SimMotor:
                     return nack(0x01)
                 tgt = value
             elif func == MoveTo.IP:
-                idx = value + 1 if self.moveto_ip_zero_based else value
-                if idx not in self.ips:
+                if value not in self.ips:
                     return nack(0x01)
-                tgt = self.ips[idx]
+                tgt = self.ips[value]
             else:
                 return nack(0x01)
             self._go(tgt)

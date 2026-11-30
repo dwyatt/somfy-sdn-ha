@@ -7,7 +7,6 @@ DOMAIN = "somfy_sdn"
 CONF_PORT = "port"
 CONF_MOTORS = "motors"
 CONF_PRESETS = "presets"
-CONF_ZERO_BASED_IP = "moveto_ip_zero_based"
 CONF_GROUP_MODE = "group_mode"
 CONF_POLL_INTERVAL = "poll_interval"
 

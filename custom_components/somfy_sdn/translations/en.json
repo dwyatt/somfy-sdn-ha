@@ -52,13 +52,11 @@
         "data": {
           "presets": "Presets",
           "group_mode": "Preset start mode",
-          "moveto_ip_zero_based": "Send IP index zero-based",
           "poll_interval": "Idle polling interval"
         },
         "data_description": {
           "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
           "group_mode": "Unicast sends to each motor in turn and reports errors. Broadcast sends one frame so all motors start together, but failures are not reported (and every SDN motor on the bus will respond).",
-          "moveto_ip_zero_based": "Only enable if selecting a preset moves the motors to the next-lower IP than expected.",
           "poll_interval": "How often to refresh positions while nothing is moving."
         }
       }

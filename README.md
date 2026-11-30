@@ -69,8 +69,41 @@ To see every byte the ESP sends and receives, uncomment the `debug:` block under
 
 `tools/sdn_cli.py` talks to the motors directly through the proxy. It needs exclusive use of the port, so disable the `somfy_sdn` integration while you run it.
 
+### Set up a virtual environment
+
+Install the CLI's one dependency, `serialx`, into a virtual environment in the repository root, not into your system Python. Run these from the repository root. `.venv/` is already in `.gitignore`.
+
+macOS / Linux:
+
 ```bash
-pip install "serialx[esphome]"
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install "serialx[esphome]"
+```
+
+Windows (PowerShell):
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install "serialx[esphome]"
+```
+
+If PowerShell refuses to run `Activate.ps1` because scripts are disabled, allow local scripts for your user once with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or skip activation and call the venv's interpreter directly: `.\.venv\Scripts\python.exe tools\sdn_cli.py ...`.
+
+While the venv is active your prompt starts with `(.venv)` and `python` runs the venv's interpreter. Run `deactivate` when you're done. In a new terminal, activate it again (`source .venv/bin/activate` or `.\.venv\Scripts\Activate.ps1`) before using the CLI; there's no need to reinstall.
+
+`--simulate` runs against simulated motors in `tests/sim.py`, so you can try the commands below with no hardware attached.
+
+To run the [tests](#development) from the same venv, install the development packages listed there into it as well.
+
+### Run the CLI
+
+With the venv active:
+
+```bash
 URL='esphome://screen-masking.local:6053/?port_name=Somfy+SDN&key=<your API encryption key>'
 
 python3 tools/sdn_cli.py "$URL" discover            # every motor address + label
@@ -85,7 +118,6 @@ python3 tools/sdn_cli.py --help                      # full command list
 On **Windows** (PowerShell), the same commands use `python` (or `py`) and a PowerShell variable:
 
 ```powershell
-pip install "serialx[esphome]"
 $URL = 'esphome://screen-masking.local:6053/?port_name=Somfy+SDN&key=<your API encryption key>'
 
 python tools\sdn_cli.py $URL discover
@@ -146,7 +178,6 @@ To cut a release, set `version` in `manifest.json` (e.g. `0.3.0b1` for a beta, `
 
    Other options:
    - **Preset start mode** — *Unicast* (default) commands each motor in turn and reports a refusal, for example an IP that isn't set. *Broadcast* sends one frame so all motors start at exactly the same moment, but there's no acknowledgement. Broadcast also reaches every SDN motor on the bus, which is fine here because only the four masking motors are on it.
-   - **Send IP index zero-based**: see below.
    - **Idle polling interval**.
 
 ### Rediscovering motors
@@ -201,10 +232,6 @@ Be careful with limits:
 - **The up limit is the 0-pulse reference.** Moving it re-references every pulse position. Check `stored_ips` afterwards and re-save any presets that moved.
 - `limit_jog` ignores the limits, so use small steps and watch the shade. Running a shade into its end stops or off the fabric can damage it.
 - Somfy documents setting a limit at the current position and setting the down limit as a pulse count. It doesn't say whether the motor clips existing IPs that end up outside a new limit, so re-check IPs after shrinking a limit.
-
-### Check IP numbering once
-
-Somfy's integration guide is ambiguous about whether `CTRL_MOVETO` counts IPs from 0 or 1. The integration sends the index as Somfy's tools show it (IP1 = 1), which matches the reference implementation. To verify, select the preset for IP2 and check the cover's `intermediate_position` attribute (or run `sdn_cli.py status`) once the motors stop. It should read **2**. If it reads **1**, turn on *Send IP index zero-based*.
 
 ## Example automation
 

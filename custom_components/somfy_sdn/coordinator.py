@@ -20,7 +20,6 @@ from .const import (
     CONF_MOTORS,
     CONF_POLL_INTERVAL,
     CONF_PRESETS,
-    CONF_ZERO_BASED_IP,
     DEFAULT_JOG_STEP,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_PRESETS,
@@ -85,7 +84,6 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             if (addr := entry.data[CONF_MOTORS].get(role))
         ]
         self.presets = parse_presets(entry.options.get(CONF_PRESETS, DEFAULT_PRESETS))
-        self.zero_based_ip = entry.options.get(CONF_ZERO_BASED_IP, False)
         self.broadcast = entry.options.get(CONF_GROUP_MODE) == GROUP_MODE_BROADCAST
         self._fast_until = 0.0
         # Settings read from the motors (refreshed at startup and after every change)
@@ -145,10 +143,6 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
 
     # ------------------------------------------------------------------ commands
 
-    def ip_wire_value(self, ip: int) -> int:
-        """Convert a 1-based IP index (as shown in Somfy tools) to the CTRL_MOVETO value."""
-        return ip - 1 if self.zero_based_ip else ip
-
     async def _command(
         self,
         motors: list[Motor],
@@ -186,16 +180,14 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         await self._command([self.motor(address)], Msg.CTRL_MOVETO, sdn.moveto_data(function, value))
 
     async def async_move_to_ip(self, address: str, ip: int) -> None:
-        await self.async_move(address, MoveTo.IP, self.ip_wire_value(ip))
+        await self.async_move(address, MoveTo.IP, ip)
 
     async def async_stop(self, address: str | None = None) -> None:
         motors = self.motors if address is None else [self.motor(address)]
         await self._command(motors, Msg.CTRL_STOP, sdn.STOP_DATA, allow_broadcast=True)
 
     async def async_move_all_to_ip(self, ip: int) -> None:
-        await self._command(
-            self.motors, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, self.ip_wire_value(ip)), allow_broadcast=True
-        )
+        await self._command(self.motors, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, ip), allow_broadcast=True)
 
     # ---- precise positioning (encoder pulses; 0 = up limit, increasing downward)
 

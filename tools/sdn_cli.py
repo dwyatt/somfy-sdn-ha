@@ -23,7 +23,7 @@ Positions are encoder pulses counted from the up limit (0), increasing downward.
     pulses ADDR N                    go to absolute position N pulses
     jog ADDR up|down N               move N pulses relative (stops at the limits; N < 10 is sent as
                                      an absolute move, since the motor refuses jogs below 10)
-    ip ADDR N [--zero-based]         go to IP N
+    ip ADDR N                        go to IP N
     next-ip ADDR up|down             go to the next stored IP above/below
 
   Intermediate positions
@@ -102,7 +102,6 @@ def add_commands(sub, *, with_address: bool) -> None:
     sp.add_argument("value", type=int)
     sp = cmd("ip")
     sp.add_argument("value", type=int, help="IP index 1-16 as shown in Somfy tools")
-    sp.add_argument("--zero-based", action="store_true")
     cmd("next-ip").add_argument("direction", choices=["up", "down"])
     sp = cmd("set-ip")
     sp.add_argument("index", type=int)
@@ -247,8 +246,7 @@ async def execute(bus: SdnBus, args: argparse.Namespace, addr: bytes | None, *, 
                 return
             await command(Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.POSITION_PULSES, target))
         case "ip":
-            value = args.value - 1 if args.zero_based else args.value
-            await command(Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, value))
+            await command(Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, args.value))
         case "next-ip":
             func = MoveOf.NEXT_IP_DOWN if args.direction == "down" else MoveOf.NEXT_IP_UP
             await command(Msg.CTRL_MOVEOF, sdn.moveof_data(func))

@@ -19,7 +19,6 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.selector import (
-    BooleanSelector,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -40,7 +39,6 @@ from .const import (
     CONF_POLL_INTERVAL,
     CONF_PORT,
     CONF_PRESETS,
-    CONF_ZERO_BASED_IP,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_PRESETS,
     DOMAIN,
@@ -200,7 +198,6 @@ class SdnConfigFlow(ConfigFlow, domain=DOMAIN):
                     data={CONF_PORT: self._port, CONF_MOTORS: motors},
                     options={
                         CONF_PRESETS: DEFAULT_PRESETS,
-                        CONF_ZERO_BASED_IP: False,
                         CONF_GROUP_MODE: GROUP_MODE_UNICAST,
                         CONF_POLL_INTERVAL: DEFAULT_POLL_INTERVAL,
                     },
@@ -282,7 +279,6 @@ class SdnOptionsFlow(OptionsFlow):
                         mode=SelectSelectorMode.LIST,
                     )
                 ),
-                vol.Required(CONF_ZERO_BASED_IP, default=opts.get(CONF_ZERO_BASED_IP, False)): BooleanSelector(),
                 vol.Required(
                     CONF_POLL_INTERVAL, default=opts.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
                 ): NumberSelector(

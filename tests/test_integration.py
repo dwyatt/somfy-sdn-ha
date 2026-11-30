@@ -61,8 +61,7 @@ async def _setup(hass: HomeAssistant) -> MockConfigEntry:
             "port": PORT,
             "motors": {"top": "0B.11.01", "bottom": "0B.11.02", "left": "0B.11.03", "right": "0B.11.04"},
         },
-        options={"presets": "1: Full\n2: Scope 2.39\n3: 4:3", "group_mode": "unicast",
-                 "moveto_ip_zero_based": False, "poll_interval": 30},
+        options={"presets": "1: Full\n2: Scope 2.39\n3: 4:3", "group_mode": "unicast", "poll_interval": 30},
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -220,12 +219,12 @@ async def test_options_flow(hass: HomeAssistant, sim) -> None:
     result = await hass.config_entries.options.async_init(entry.entry_id)
     bad = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {"presets": "nonsense", "group_mode": "broadcast", "moveto_ip_zero_based": False, "poll_interval": 20},
+        {"presets": "nonsense", "group_mode": "broadcast", "poll_interval": 20},
     )
     assert bad["errors"] == {"presets": "invalid_presets"}
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {"presets": "1: Open\n2: Scope", "group_mode": "broadcast", "moveto_ip_zero_based": False, "poll_interval": 20},
+        {"presets": "1: Open\n2: Scope", "group_mode": "broadcast", "poll_interval": 20},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done(wait_background_tasks=True)
