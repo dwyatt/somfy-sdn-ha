@@ -26,6 +26,7 @@ def sim():
     with (
         patch("custom_components.somfy_sdn.pysomfysdn.bus.serialx_opener", return_value=bus.open),
         patch("custom_components.somfy_sdn.pysomfysdn.bus.T_REQ", 0.002),  # keep the suite fast
+        patch("custom_components.somfy_sdn.coordinator.GROUP_SETTLE", 0),
     ):
         yield bus
 
@@ -379,6 +380,71 @@ async def test_sdn_group_no_free_slot(hass: HomeAssistant, sim) -> None:
     assert result["errors"] == {"base": "no_free_group_slot"}
     assert result["description_placeholders"]["motor"] == "Masking Bottom"
     assert not _sim(sim, "0B.11.01").groups  # nothing half-written
+
+
+def _moves(sim) -> list[str]:
+    return [f.dest.hex() for f in sim.tx_log if f.msg == 0x03]
+
+
+async def _select(hass: HomeAssistant, entity_id: str, option: str) -> None:
+    await hass.services.async_call("select", "select_option", {"entity_id": entity_id, "option": option},
+                                   blocking=True)
+
+
+async def _pair_group(hass: HomeAssistant):
+    entry = await _setup(hass)
+    result = await _group_flow(hass, entry, {"name": "Pair", "motors": ["0B.11.01", "0B.11.02"],
+                                             "presets": "1: Open\n2: Mid", "group_mode": "multicast"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return entry
+
+
+async def test_group_frame_confirmed_without_fallback(hass: HomeAssistant, sim) -> None:
+    await _pair_group(hass)
+    sim.tx_log.clear()
+    await _select(hass, "select.pair_preset", "Mid")
+    assert _moves(sim) == ["010101"]  # both started on the group frame: nothing resent
+
+    # Already at the IP: neither motor runs, but both are parked there, so nothing is resent either
+    await _tick(hass, sim)
+    sim.tx_log.clear()
+    await _select(hass, "select.pair_preset", "Mid")
+    assert _moves(sim) == ["010101"]
+
+
+async def test_group_frame_missed_falls_back_to_unicast(hass: HomeAssistant, sim) -> None:
+    await _pair_group(hass)
+    _sim(sim, "0B.11.02").groups.clear()  # e.g. a keypad cleared its slot: it won't hear the group frame
+    sim.tx_log.clear()
+    await _select(hass, "select.pair_preset", "Mid")
+    assert _moves(sim) == ["010101", "0b1102"]
+    assert _sim(sim, "0B.11.01").target is not None and _sim(sim, "0B.11.02").target is not None
+    await _tick(hass, sim)
+    assert hass.states.get("select.pair_preset").state == "Mid"
+
+
+async def test_group_frame_refusal_is_reported(hass: HomeAssistant, sim) -> None:
+    await _pair_group(hass)
+    del _sim(sim, "0B.11.02").ips[2]  # heard the frame but has no IP 2: it doesn't move
+    sim.tx_log.clear()
+    with pytest.raises(HomeAssistantError, match="Masking Bottom"):
+        await _select(hass, "select.pair_preset", "Mid")
+    assert _moves(sim) == ["010101", "0b1102"]
+    assert _sim(sim, "0B.11.01").target is not None
+
+
+async def test_missed_broadcast_stop_is_resent(hass: HomeAssistant, sim) -> None:
+    await _setup(hass, [_group(mode="broadcast")])
+    await _select(hass, "select.screen_masking_preset", "Scope 2.39")
+    assert all(m.target is not None for m in sim.motors.values())
+    stop_all = next(s.entity_id for s in hass.states.async_all("button") if s.entity_id.endswith("stop_all"))
+    sim.tx_log.clear()
+    sim.drop_next = 1  # the broadcast stop is lost
+    await hass.services.async_call("button", "press", {"entity_id": stop_all}, blocking=True)
+    stops = [f.dest.hex() for f in sim.tx_log if f.msg == 0x02]
+    assert stops == ["ffffff", "0b1101", "0b1102", "0b1103", "0b1104"]
+    assert all(m.target is None for m in sim.motors.values())
 
 
 async def _tick(hass: HomeAssistant, sim, seconds: float = 2) -> None:

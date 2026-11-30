@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 import logging
@@ -29,6 +31,7 @@ from .const import (
     FAST_POLL_DURATION,
     GROUP_MODE_BROADCAST,
     GROUP_MODE_MULTICAST,
+    GROUP_SETTLE,
     IP_MODE_CURRENT,
     IP_MODE_DELETE,
     IP_MODE_PERCENT,
@@ -162,14 +165,18 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         self.update_interval = FAST_POLL if time.monotonic() < self._fast_until else self.slow_interval
         return data
 
+    async def _read_status_position(self, motor: Motor) -> tuple[sdn.Status, sdn.Position]:
+        status = sdn.parse_status(
+            (await self.bus.request(motor.addr, Msg.GET_MOTOR_STATUS, Msg.POST_MOTOR_STATUS)).data
+        )
+        pos = sdn.parse_position(
+            (await self.bus.request(motor.addr, Msg.GET_MOTOR_POSITION, Msg.POST_MOTOR_POSITION)).data
+        )
+        return status, pos
+
     async def _poll_motor(self, motor: Motor) -> MotorState:
         try:
-            status = sdn.parse_status(
-                (await self.bus.request(motor.addr, Msg.GET_MOTOR_STATUS, Msg.POST_MOTOR_STATUS)).data
-            )
-            pos = sdn.parse_position(
-                (await self.bus.request(motor.addr, Msg.GET_MOTOR_POSITION, Msg.POST_MOTOR_POSITION)).data
-            )
+            status, pos = await self._read_status_position(motor)
         except SdnTimeout:
             _LOGGER.debug("Motor %s (%s) did not answer", motor.name, motor.address)
             return MotorState(available=False)
@@ -200,18 +207,29 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         *,
         broadcast: bool = False,
         multicast: bytes | None = None,
+        done: Callable[[sdn.Status, sdn.Position], bool] | None = None,
         boost: bool = True,
     ) -> None:
+        """Send ``msg`` to ``motors``: one group/broadcast frame if asked for, else one ACKed frame each.
+
+        A group or broadcast frame gets no ACK. With ``done``, each motor is polled shortly afterwards and
+        ``done(status, position)`` says whether it acted on the frame; any that didn't (or didn't answer)
+        get the command directly, ACKed, so they still act and a refusal is reported.
+        """
         errors: list[str] = []
         try:
             await self.bus.connect()
             if multicast is not None:
-                # One frame to an SDN group address: only the motors holding it act, all at once. No ACK.
+                # One frame to an SDN group address: only the motors holding it act, all at once.
                 await self.bus.send(multicast, msg, data)
+                if done is not None:
+                    await self._verify_group_frame(motors, msg, data, done, sdn.format_address(multicast), errors)
             elif broadcast and len(motors) > 1 and set(motors) == set(self.motors):
                 # One frame, all motors start together. It reaches every motor on the bus, so it's only
-                # used when the command is meant for all of them. Multicast gets no ACK: errors are silent.
+                # used when the command is meant for all of them.
                 await self.bus.send(sdn.BROADCAST, msg, data)
+                if done is not None:
+                    await self._verify_group_frame(motors, msg, data, done, "broadcast", errors)
             else:
                 for motor in motors:
                     try:
@@ -226,6 +244,36 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             await self.async_request_refresh()
         if errors:
             raise HomeAssistantError("SDN command failed for " + "; ".join(errors))
+
+    async def _verify_group_frame(
+        self,
+        motors: list[Motor],
+        msg: Msg,
+        data: bytes,
+        done: Callable[[sdn.Status, sdn.Position], bool],
+        via: str,
+        errors: list[str],
+    ) -> None:
+        """Poll each motor after an unacknowledged frame and send the command directly to any that missed it."""
+        await asyncio.sleep(GROUP_SETTLE)
+        for motor in motors:
+            try:
+                acted = done(*await self._read_status_position(motor))
+            except (SdnError, ValueError):
+                acted = False
+            if acted:
+                continue
+            _LOGGER.warning(
+                "SDN motor %s (%s) did not act on the %s frame; sending the command directly. If this keeps "
+                "happening with an SDN group, re-save the preset group to rewrite the motor's group address",
+                motor.name,
+                motor.address,
+                via,
+            )
+            try:
+                await self.bus.command(motor.addr, msg, data)
+            except SdnError as err:
+                errors.append(f"{motor.name}: {err}")
 
     def motor(self, address: str) -> Motor:
         return next(m for m in self.motors if m.address == address)
@@ -242,7 +290,13 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         broadcast = address is None and any(
             g.broadcast and set(g.motors) == set(self.motors) for g in self.groups.values()
         )
-        await self._command(motors, Msg.CTRL_STOP, sdn.STOP_DATA, broadcast=broadcast)
+        await self._command(
+            motors,
+            Msg.CTRL_STOP,
+            sdn.STOP_DATA,
+            broadcast=broadcast,
+            done=lambda status, _pos: not status.running,
+        )
 
     async def async_move_group_to_ip(self, group_id: str, ip: int) -> None:
         group = self.groups[group_id]
@@ -252,6 +306,8 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             sdn.moveto_data(MoveTo.IP, ip),
             broadcast=group.broadcast,
             multicast=group.group_address,
+            # Heard the frame: started moving, or was already parked at that IP.
+            done=lambda status, pos: status.running or pos.ip == ip,
         )
 
     # ---- SDN group addresses (multicast preset groups)

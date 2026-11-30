@@ -81,7 +81,7 @@
           "data_description": {
             "name": "For example, Screen Masking. It becomes the group's device name.",
             "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
-            "group_mode": "Unicast sends to each motor in turn and reports errors. SDN group writes a group address into each selected motor when you save, then sends one frame to that address so only these motors start together; failures are not reported. Broadcast also sends one frame, but every SDN motor on the bus responds, so it needs a group that contains every motor."
+            "group_mode": "Unicast sends to each motor in turn and reports errors. SDN group writes a group address into each selected motor when you save, then sends one frame to that address so only these motors start together. Broadcast also sends one frame, but every SDN motor on the bus responds, so it needs a group that contains every motor. After a group or broadcast frame, any motor that didn't start is sent the command directly, so errors are still reported."
           }
         },
         "reconfigure": {
@@ -96,7 +96,7 @@
           "data_description": {
             "name": "For example, Screen Masking. It becomes the group's device name.",
             "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
-            "group_mode": "Unicast sends to each motor in turn and reports errors. SDN group writes a group address into each selected motor when you save, then sends one frame to that address so only these motors start together; failures are not reported. Broadcast also sends one frame, but every SDN motor on the bus responds, so it needs a group that contains every motor."
+            "group_mode": "Unicast sends to each motor in turn and reports errors. SDN group writes a group address into each selected motor when you save, then sends one frame to that address so only these motors start together. Broadcast also sends one frame, but every SDN motor on the bus responds, so it needs a group that contains every motor. After a group or broadcast frame, any motor that didn't start is sent the command directly, so errors are still reported."
           }
         }
       },
@@ -119,8 +119,8 @@
     "group_mode": {
       "options": {
         "unicast": "Unicast (one motor at a time, with acknowledgement)",
-        "multicast": "SDN group (only these motors, simultaneous start, no acknowledgement)",
-        "broadcast": "Broadcast (simultaneous start, no acknowledgement)"
+        "multicast": "SDN group (only these motors, simultaneous start)",
+        "broadcast": "Broadcast (every motor on the bus, simultaneous start)"
       }
     },
     "ip_mode": {

@@ -23,6 +23,7 @@ DEFAULT_PRESETS = "1: Preset 1\n2: Preset 2\n3: Preset 3\n4: Preset 4"
 DEFAULT_POLL_INTERVAL = 30
 FAST_POLL = timedelta(seconds=1)
 FAST_POLL_DURATION = 45.0  # seconds of fast polling after a command (shade travel time + margin)
+GROUP_SETTLE = 0.5  # seconds after a group/broadcast frame before checking which motors acted on it
 
 DEFAULT_JOG_STEP = 50  # pulses
 
