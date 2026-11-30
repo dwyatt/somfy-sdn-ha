@@ -216,9 +216,12 @@ A preset group is a set of motors that move to the same intermediate position to
 - **Name**: the group's device name. A new group's select is `select.<name>_preset`.
 - **Motors**: the motors in the group. A motor can be in any number of groups.
 - **Presets**: one per line, as `IP index: name`, for example `2: Scope 2.39:1`. The index is the IP (1–16) stored in each motor. Each motor needs that IP set, at whatever position suits that motor.
-- **Preset start mode**: *Unicast* (default) commands each motor in turn and reports a refusal, for example an IP that isn't set. *Broadcast* sends one frame so all motors start at exactly the same moment, but there's no acknowledgement, and every SDN motor on the bus responds. So Broadcast is only available for a group that contains every motor.
+- **Preset start mode**:
+  - *Unicast* (default) commands each motor in turn and reports a refusal, for example an IP that isn't set.
+  - *SDN group* starts only the group's motors at exactly the same moment. When you save the group, Home Assistant picks an unused SDN group address (`01.01.xx`) and writes it into a free group slot of each member (and removes it from motors you take out of the group). Selecting a preset then sends one frame to that address. There's no acknowledgement, so a motor that misses the frame or lacks the IP isn't reported. Each motor has 16 group slots; saving fails if a member has none free.
+  - *Broadcast* sends one frame so all motors start at exactly the same moment, but there's no acknowledgement, and every SDN motor on the bus responds. So Broadcast is only available for a group that contains every motor.
 
-Deleting a group removes its device and select. The motors and their stored IPs aren't touched.
+Deleting a group removes its device and select. The motors and their stored IPs aren't touched. An *SDN group*'s address stays in the motors' group slots (nothing sends to it, and new groups won't reuse it); to free the slot, switch the group to *Unicast* before deleting it, or clear it with the CLI's `set-group` command.
 
 **Integration options** (**Configure**) only hold the idle polling interval.
 

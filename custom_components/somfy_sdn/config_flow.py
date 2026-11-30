@@ -35,6 +35,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_GROUP_ADDRESS,
     CONF_GROUP_MODE,
     CONF_MOTORS,
     CONF_NAME,
@@ -46,10 +47,12 @@ from .const import (
     DEFAULT_TITLE,
     DOMAIN,
     GROUP_MODE_BROADCAST,
+    GROUP_MODE_MULTICAST,
     GROUP_MODE_UNICAST,
     SUBENTRY_PRESET_GROUP,
     parse_presets,
 )
+from .coordinator import GroupSlotsFull, stored_group_address
 from .helpers import get_device
 from .pysomfysdn import protocol as sdn
 from .pysomfysdn.bus import SdnBus, SdnError
@@ -302,6 +305,7 @@ class PresetGroupSubentryFlow(ConfigSubentryFlow):
         entry = self._get_entry()
         motors: dict[str, str] = dict(entry.data[CONF_MOTORS])
         errors: dict[str, str] = {}
+        placeholders = {"motor": "", "error": ""}
         if user_input is not None:
             name = user_input[CONF_NAME].strip()
             members = [a for a in motors if a in user_input.get(CONF_MOTORS, [])]
@@ -324,13 +328,15 @@ class PresetGroupSubentryFlow(ConfigSubentryFlow):
             if user_input[CONF_GROUP_MODE] == GROUP_MODE_BROADCAST and len(members) != len(motors):
                 # A broadcast reaches every motor on the bus, not just the group's.
                 errors[CONF_GROUP_MODE] = "broadcast_needs_all_motors"
+            data = {
+                CONF_NAME: name,
+                CONF_MOTORS: members,
+                CONF_PRESETS: user_input[CONF_PRESETS],
+                CONF_GROUP_MODE: user_input[CONF_GROUP_MODE],
+            }
             if not errors:
-                data = {
-                    CONF_NAME: name,
-                    CONF_MOTORS: members,
-                    CONF_PRESETS: user_input[CONF_PRESETS],
-                    CONF_GROUP_MODE: user_input[CONF_GROUP_MODE],
-                }
+                await self._async_sync_motors(entry, editing, current, data, errors, placeholders)
+            if not errors:
                 if step_id == "user":
                     return self.async_create_entry(title=name, data=data)
                 # The entry's update listener reloads it.
@@ -352,14 +358,61 @@ class PresetGroupSubentryFlow(ConfigSubentryFlow):
                 ),
                 vol.Required(CONF_GROUP_MODE, default=values.get(CONF_GROUP_MODE, GROUP_MODE_UNICAST)): SelectSelector(
                     SelectSelectorConfig(
-                        options=[GROUP_MODE_UNICAST, GROUP_MODE_BROADCAST],
+                        options=[GROUP_MODE_UNICAST, GROUP_MODE_MULTICAST, GROUP_MODE_BROADCAST],
                         translation_key=CONF_GROUP_MODE,
                         mode=SelectSelectorMode.LIST,
                     )
                 ),
             }
         )
-        return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def _async_sync_motors(
+        self,
+        entry: ConfigEntry,
+        editing: str | None,
+        current: Any,
+        data: dict[str, Any],
+        errors: dict[str, str],
+        placeholders: dict[str, str],
+    ) -> None:
+        """Write (or clear) the group's SDN group address in the motors, and store it in ``data``."""
+        previous = stored_group_address(current)
+        if data[CONF_GROUP_MODE] != GROUP_MODE_MULTICAST and previous is None:
+            return
+        if entry.state is not ConfigEntryState.LOADED:
+            errors["base"] = "not_loaded"
+            return
+        coordinator = entry.runtime_data
+        others = {
+            a
+            for s in entry.subentries.values()
+            if s.subentry_type == SUBENTRY_PRESET_GROUP and s.subentry_id != editing
+            if (a := stored_group_address(s.data)) is not None
+        }
+        multicast = data[CONF_GROUP_MODE] == GROUP_MODE_MULTICAST
+        try:
+            address = await coordinator.async_sync_group_address(
+                previous if multicast else None,
+                data[CONF_MOTORS] if multicast else [],
+                previous=previous,
+                exclude=frozenset(others),
+            )
+        except GroupSlotsFull as err:
+            errors["base"] = "no_free_group_slot"
+            placeholders["motor"] = str(err)
+        except (SdnError, OSError, ConnectionError, TimeoutError, HomeAssistantError) as err:
+            _LOGGER.debug("Could not write SDN group address: %s", err)
+            errors["base"] = "group_sync_failed"
+            placeholders["error"] = str(err)
+        else:
+            if multicast and address is not None:
+                data[CONF_GROUP_ADDRESS] = sdn.format_address(address)
 
 
 class SdnOptionsFlow(OptionsFlow):

@@ -81,7 +81,7 @@
           "data_description": {
             "name": "For example, Screen Masking. It becomes the group's device name.",
             "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
-            "group_mode": "Unicast sends to each motor in turn and reports errors. Broadcast sends one frame so all motors start together, but failures are not reported, and every SDN motor on the bus responds, so it needs a group that contains every motor."
+            "group_mode": "Unicast sends to each motor in turn and reports errors. SDN group writes a group address into each selected motor when you save, then sends one frame to that address so only these motors start together; failures are not reported. Broadcast also sends one frame, but every SDN motor on the bus responds, so it needs a group that contains every motor."
           }
         },
         "reconfigure": {
@@ -96,7 +96,7 @@
           "data_description": {
             "name": "For example, Screen Masking. It becomes the group's device name.",
             "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
-            "group_mode": "Unicast sends to each motor in turn and reports errors. Broadcast sends one frame so all motors start together, but failures are not reported, and every SDN motor on the bus responds, so it needs a group that contains every motor."
+            "group_mode": "Unicast sends to each motor in turn and reports errors. SDN group writes a group address into each selected motor when you save, then sends one frame to that address so only these motors start together; failures are not reported. Broadcast also sends one frame, but every SDN motor on the bus responds, so it needs a group that contains every motor."
           }
         }
       },
@@ -105,7 +105,10 @@
         "duplicate_group": "Another preset group already has this name.",
         "no_motors": "Select at least one motor.",
         "invalid_presets": "Use one line per preset as `<1-16>: <name>`, with no duplicate indexes or names.",
-        "broadcast_needs_all_motors": "Broadcast reaches every motor on the bus, so it's only available for a group that contains every motor. Use Unicast."
+        "broadcast_needs_all_motors": "Broadcast reaches every motor on the bus, so it's only available for a group that contains every motor. Use Unicast.",
+        "no_free_group_slot": "{motor} has no free group-address slot (all 16 are used). Clear one with the somfy-sdn CLI (`set-group <motor address> <slot> none`) or use Unicast.",
+        "group_sync_failed": "Couldn't write the group address to the motors: {error}",
+        "not_loaded": "The SDN integration must be running to set up an SDN group. Reload it and try again."
       },
       "abort": {
         "reconfigure_successful": "Preset group updated."
@@ -116,6 +119,7 @@
     "group_mode": {
       "options": {
         "unicast": "Unicast (one motor at a time, with acknowledgement)",
+        "multicast": "SDN group (only these motors, simultaneous start, no acknowledgement)",
         "broadcast": "Broadcast (simultaneous start, no acknowledgement)"
       }
     },

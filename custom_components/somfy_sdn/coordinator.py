@@ -15,6 +15,7 @@ from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    CONF_GROUP_ADDRESS,
     CONF_GROUP_MODE,
     CONF_MOTORS,
     CONF_NAME,
@@ -27,6 +28,7 @@ from .const import (
     FAST_POLL,
     FAST_POLL_DURATION,
     GROUP_MODE_BROADCAST,
+    GROUP_MODE_MULTICAST,
     IP_MODE_CURRENT,
     IP_MODE_DELETE,
     IP_MODE_PERCENT,
@@ -72,6 +74,22 @@ class PresetGroup:
     motors: list[Motor]
     presets: dict[int, str] = field(default_factory=dict)  # IP index -> preset name
     broadcast: bool = False  # only honoured when the group holds every motor on the bus
+    group_address: bytes | None = None  # SDN group address (01.01.xx) the members hold, in multicast mode
+
+
+class GroupSlotsFull(Exception):
+    """A motor has no free group-address slot; the message is the motor name."""
+
+
+def stored_group_address(data) -> bytes | None:
+    """The SDN group address a preset group's stored data says its motors hold (multicast mode only)."""
+    if not data or data.get(CONF_GROUP_MODE) != GROUP_MODE_MULTICAST or not data.get(CONF_GROUP_ADDRESS):
+        return None
+    try:
+        addr = sdn.parse_address(data[CONF_GROUP_ADDRESS])
+    except ValueError:
+        return None
+    return addr if sdn.is_group_address(addr) else None
 
 
 class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
@@ -111,6 +129,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
                 motors=[by_address[a] for a in data.get(CONF_MOTORS, []) if a in by_address],
                 presets=presets,
                 broadcast=data.get(CONF_GROUP_MODE) == GROUP_MODE_BROADCAST,
+                group_address=stored_group_address(data),
             )
         self._fast_until = 0.0
         # Settings read from the motors (refreshed at startup and after every change)
@@ -180,12 +199,16 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         data: bytes,
         *,
         broadcast: bool = False,
+        multicast: bytes | None = None,
         boost: bool = True,
     ) -> None:
         errors: list[str] = []
         try:
             await self.bus.connect()
-            if broadcast and len(motors) > 1 and set(motors) == set(self.motors):
+            if multicast is not None:
+                # One frame to an SDN group address: only the motors holding it act, all at once. No ACK.
+                await self.bus.send(multicast, msg, data)
+            elif broadcast and len(motors) > 1 and set(motors) == set(self.motors):
                 # One frame, all motors start together. It reaches every motor on the bus, so it's only
                 # used when the command is meant for all of them. Multicast gets no ACK: errors are silent.
                 await self.bus.send(sdn.BROADCAST, msg, data)
@@ -224,8 +247,71 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
     async def async_move_group_to_ip(self, group_id: str, ip: int) -> None:
         group = self.groups[group_id]
         await self._command(
-            group.motors, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, ip), broadcast=group.broadcast
+            group.motors,
+            Msg.CTRL_MOVETO,
+            sdn.moveto_data(MoveTo.IP, ip),
+            broadcast=group.broadcast,
+            multicast=group.group_address,
         )
+
+    # ---- SDN group addresses (multicast preset groups)
+
+    async def async_read_group_slots(self, motor: Motor) -> dict[int, bytes | None]:
+        """Read a motor's 16 group-address slots: {1-based slot: address or None if empty}."""
+        slots: dict[int, bytes | None] = {}
+        for slot in range(1, sdn.GROUP_SLOTS + 1):
+            frame = await self.bus.request(
+                motor.addr, Msg.GET_GROUP_ADDR, Msg.POST_GROUP_ADDR, sdn.get_group_addr_data(slot)
+            )
+            slots[slot] = sdn.parse_group_addr(frame.data)[1]
+        return slots
+
+    async def async_sync_group_address(
+        self,
+        address: bytes | None,
+        members: list[str],
+        *,
+        previous: bytes | None = None,
+        exclude: frozenset[bytes] = frozenset(),
+    ) -> bytes | None:
+        """Make ``address`` held by exactly the ``members`` (motor addresses) and clear ``previous``.
+
+        With ``address`` None and ``members`` non-empty, a free group address is allocated: one not held
+        by any motor (a keypad or hand-made group) and not in ``exclude``. Returns the address used.
+        Raises GroupSlotsFull (with the motor name) if a member has no free slot, SdnError on bus failures
+        or when every group address is taken.
+        """
+        await self.bus.connect()
+        slots = {m.address: await self.async_read_group_slots(m) for m in self.motors}
+        if address is None and members:
+            held = {a for s in slots.values() for a in s.values() if a} | set(exclude)
+            address = next(
+                (a for a in (bytes((1, 1, x)) for x in range(1, 0xFF)) if a not in held), None
+            )
+            if address is None:
+                raise SdnError("no unused SDN group address (01.01.01-01.01.FE) is left")
+        member_set = set(members) if address is not None else set()
+        # Check for room first so a failure doesn't leave the motors half-updated.
+        for motor in self.motors:
+            have = slots[motor.address]
+            if motor.address in member_set and address not in have.values():
+                if all(a is not None and a != previous for a in have.values()):
+                    raise GroupSlotsFull(motor.name)
+        for motor in self.motors:
+            have = slots[motor.address]
+            for slot, held_addr in have.items():
+                if held_addr is not None and held_addr == previous and previous != address:
+                    await self.bus.command(motor.addr, Msg.SET_GROUP_ADDR, sdn.group_addr_data(slot, None))
+                    have[slot] = None
+            want = motor.address in member_set
+            holding = [slot for slot, a in have.items() if a is not None and a == address]
+            if want and not holding:
+                slot = next(slot for slot, a in have.items() if a is None)
+                await self.bus.command(motor.addr, Msg.SET_GROUP_ADDR, sdn.group_addr_data(slot, address))
+            elif not want:
+                for slot in holding:
+                    await self.bus.command(motor.addr, Msg.SET_GROUP_ADDR, sdn.group_addr_data(slot, None))
+        return address
 
     # ---- precise positioning (encoder pulses; 0 = up limit, increasing downward)
 

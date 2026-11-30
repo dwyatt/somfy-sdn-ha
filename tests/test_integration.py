@@ -324,6 +324,63 @@ async def test_partial_group_never_broadcasts(hass: HomeAssistant, sim) -> None:
     assert sorted(f.dest.hex() for f in sim.tx_log if f.msg == 0x03) == ["0b1101", "0b1102"]
 
 
+def _sim(sim, address: str):
+    return sim.motors[bytes.fromhex(address.replace(".", ""))]
+
+
+async def test_sdn_group_mode(hass: HomeAssistant, sim) -> None:
+    entry = await _setup(hass)
+    # A keypad already uses 01.01.01 on one motor: allocation must skip it.
+    keypad = bytes((1, 1, 1))
+    _sim(sim, "0B.11.04").groups[1] = keypad
+    sides = {"name": "Sides", "motors": ["0B.11.01", "0B.11.03"], "presets": "1: Open\n2: Narrow",
+             "group_mode": "multicast"}
+    result = await _group_flow(hass, entry, sides)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["group_address"] == "01.01.02"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    group = bytes((1, 1, 2))
+    assert [group in _sim(sim, a).groups.values() for a in MOTORS] == [True, False, True, False]
+    assert _sim(sim, "0B.11.04").groups == {1: keypad}  # untouched
+
+    # One frame to the group address; only the members move
+    sim.tx_log.clear()
+    await hass.services.async_call("select", "select_option", {"entity_id": "select.sides_preset", "option": "Narrow"},
+                                   blocking=True)
+    moves = [f for f in sim.tx_log if f.msg == 0x03]
+    assert len(moves) == 1 and moves[0].dest == group
+    assert [_sim(sim, a).target is not None for a in MOTORS] == [True, False, True, False]
+    await _tick(hass, sim)
+    assert hass.states.get("select.sides_preset").state == "Narrow"
+
+    # Swap a member: the address follows, and is kept
+    sid = _group_id(entry, "Sides")
+    result = await _group_flow(hass, entry, {**sides, "motors": ["0B.11.01", "0B.11.02"]}, subentry_id=sid)
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.subentries[sid].data["group_address"] == "01.01.02"
+    assert [group in _sim(sim, a).groups.values() for a in MOTORS] == [True, True, False, False]
+
+    # Back to unicast: the address is cleared everywhere
+    result = await _group_flow(hass, entry, {**sides, "group_mode": "unicast"}, subentry_id=sid)
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "group_address" not in entry.subentries[sid].data
+    assert not any(group in _sim(sim, a).groups.values() for a in MOTORS)
+    assert _sim(sim, "0B.11.04").groups == {1: keypad}
+
+
+async def test_sdn_group_no_free_slot(hass: HomeAssistant, sim) -> None:
+    entry = await _setup(hass)
+    _sim(sim, "0B.11.02").groups = {slot: bytes((1, 1, 0x80 + slot)) for slot in range(1, 17)}
+    result = await _group_flow(hass, entry, {"name": "Pair", "motors": ["0B.11.01", "0B.11.02"],
+                                             "presets": "1: Open", "group_mode": "multicast"})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "no_free_group_slot"}
+    assert result["description_placeholders"]["motor"] == "Masking Bottom"
+    assert not _sim(sim, "0B.11.01").groups  # nothing half-written
+
+
 async def _tick(hass: HomeAssistant, sim, seconds: float = 2) -> None:
     sim.step_all(100000)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))

@@ -9,12 +9,14 @@ CONF_MOTORS = "motors"  # entry data: {address: name}; preset-group data: [addre
 CONF_NAME = "name"
 CONF_PRESETS = "presets"
 CONF_GROUP_MODE = "group_mode"
+CONF_GROUP_ADDRESS = "group_address"  # preset-group data in multicast mode: "01.01.xx"
 CONF_POLL_INTERVAL = "poll_interval"
 
 SUBENTRY_PRESET_GROUP = "preset_group"
 
 GROUP_MODE_UNICAST = "unicast"
 GROUP_MODE_BROADCAST = "broadcast"
+GROUP_MODE_MULTICAST = "multicast"  # an SDN group address written into each member motor
 
 DEFAULT_TITLE = "Somfy SDN"
 DEFAULT_PRESETS = "1: Preset 1\n2: Preset 2\n3: Preset 3\n4: Preset 4"
