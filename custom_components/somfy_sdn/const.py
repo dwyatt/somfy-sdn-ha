@@ -1,24 +1,26 @@
-"""Constants for the Somfy SDN screen masking integration."""
+"""Constants for the Somfy SDN integration."""
 
 from datetime import timedelta
 
 DOMAIN = "somfy_sdn"
 
 CONF_PORT = "port"
-CONF_MOTORS = "motors"
+CONF_MOTORS = "motors"  # entry data: {address: name}; preset-group data: [address, ...]
+CONF_NAME = "name"
 CONF_PRESETS = "presets"
 CONF_GROUP_MODE = "group_mode"
 CONF_POLL_INTERVAL = "poll_interval"
 
-ROLES = ("top", "bottom", "left", "right")
+SUBENTRY_PRESET_GROUP = "preset_group"
 
 GROUP_MODE_UNICAST = "unicast"
 GROUP_MODE_BROADCAST = "broadcast"
 
+DEFAULT_TITLE = "Somfy SDN"
 DEFAULT_PRESETS = "1: Preset 1\n2: Preset 2\n3: Preset 3\n4: Preset 4"
 DEFAULT_POLL_INTERVAL = 30
 FAST_POLL = timedelta(seconds=1)
-FAST_POLL_DURATION = 45.0  # seconds of fast polling after a command (masking travel time + margin)
+FAST_POLL_DURATION = 45.0  # seconds of fast polling after a command (shade travel time + margin)
 
 DEFAULT_JOG_STEP = 50  # pulses
 

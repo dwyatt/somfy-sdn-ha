@@ -9,21 +9,7 @@ import logging
 import time
 from typing import Any
 
-try:
-    from .sdn import (
-        BAUDRATE,
-        BROADCAST,
-        CONTROLLER_NODE_TYPE,
-        DEFAULT_CONTROLLER_ADDRESS,
-        NACK_CODES,
-        Frame,
-        FrameDecoder,
-        Msg,
-        encode,
-        format_address,
-    )
-except ImportError:  # running from tools/ without the HA package
-    from sdn import (  # type: ignore[no-redef]
+from .protocol import (
         BAUDRATE,
         BROADCAST,
         CONTROLLER_NODE_TYPE,

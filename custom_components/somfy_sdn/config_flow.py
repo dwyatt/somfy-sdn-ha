@@ -1,4 +1,4 @@
-"""Config and options flow for Somfy SDN screen masking."""
+"""Config flow (port + motors), preset-group subentry flow, and options flow for Somfy SDN."""
 
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
+    ConfigSubentryData,
+    ConfigSubentryFlow,
     OptionsFlow,
+    SubentryFlowResult,
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
@@ -31,25 +34,30 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
 )
 
-from . import sdn
-from .bus import SdnBus, SdnError
 from .const import (
     CONF_GROUP_MODE,
     CONF_MOTORS,
+    CONF_NAME,
     CONF_POLL_INTERVAL,
     CONF_PORT,
     CONF_PRESETS,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_PRESETS,
+    DEFAULT_TITLE,
     DOMAIN,
     GROUP_MODE_BROADCAST,
     GROUP_MODE_UNICAST,
-    ROLES,
+    SUBENTRY_PRESET_GROUP,
     parse_presets,
 )
-from .sdn import Msg
+from .helpers import get_device
+from .pysomfysdn import protocol as sdn
+from .pysomfysdn.bus import SdnBus, SdnError
+from .pysomfysdn.protocol import Msg
 
 _LOGGER = logging.getLogger(__name__)
+
+DEFAULT_GROUP_NAME = "All motors"
 
 
 async def discover_on_bus(bus: SdnBus) -> dict[str, str]:
@@ -79,19 +87,32 @@ async def discover_motors(port: str) -> dict[str, str]:
 _DISCOVERY_ERRORS = (OSError, TimeoutError, ConnectionError, ValueError, SdnError, HomeAssistantError)
 
 
+def _unique_id(motors: dict[str, str]) -> str:
+    return "-".join(sorted(motors))
+
+
 class SdnConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Set up the masking controller."""
+    """Set up an SDN bus: pick the serial port, then choose and name the motors."""
 
     VERSION = 1
 
     def __init__(self) -> None:
         self._port: str | None = None
         self._discovered: dict[str, str] = {}
+        self._selected: list[str] = []
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         return SdnOptionsFlow()
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
+        return {SUBENTRY_PRESET_GROUP: PresetGroupSubentryFlow}
+
+    def _current_motors(self) -> dict[str, str]:
+        return dict(self._get_reconfigure_entry().data[CONF_MOTORS]) if self.source == SOURCE_RECONFIGURE else {}
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -117,7 +138,7 @@ class SdnConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Rescan the bus and reassign the masking edges of an existing entry."""
+        """Rescan the bus, then change which motors are used and what they're called."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -141,149 +162,221 @@ class SdnConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema(
-                {vol.Required(CONF_PORT, default=entry.data[CONF_PORT]): SerialPortSelector()}
-            ),
+            data_schema=vol.Schema({vol.Required(CONF_PORT, default=entry.data[CONF_PORT]): SerialPortSelector()}),
             errors=errors,
         )
 
-    def _finish_reconfigure(self, motors: dict[str, str]) -> ConfigFlowResult:
-        entry = self._get_reconfigure_entry()
-        old: dict[str, str] = entry.data[CONF_MOTORS]
-        # Entities are keyed by motor address and named after the edge. A motor that changed edge
-        # or was unassigned loses its device + entities, so they come back under the new edge's
-        # names (otherwise cover.masking_left could end up driving the right edge).
-        new_role = {addr: role for role, addr in motors.items()}
-        registry = dr.async_get(self.hass)
-        for role, addr in old.items():
-            if new_role.get(addr) != role and (device := registry.async_get_device({(DOMAIN, addr)})):
-                registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
-        return self.async_update_reload_and_abort(
-            entry,
-            unique_id="-".join(sorted(motors.values())),
-            data_updates={CONF_PORT: self._port, CONF_MOTORS: motors},
+    async def async_step_motors(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose which motors on the bus this entry controls."""
+        errors: dict[str, str] = {}
+        current = self._current_motors()
+        if user_input is not None:
+            selected: list[str] = []
+            for value in user_input.get(CONF_MOTORS, []):
+                try:
+                    addr = sdn.format_address(sdn.parse_address(value))
+                except ValueError:
+                    errors[CONF_MOTORS] = "invalid_address"
+                    break
+                if addr not in selected:
+                    selected.append(addr)
+            if not selected and not errors:
+                errors["base"] = "no_motors"
+            if not errors:
+                self._selected = selected
+                return await self.async_step_names()
+
+        options = [
+            SelectOptionDict(value=addr, label=f"{addr}  {label}".strip()) for addr, label in self._discovered.items()
+        ] + [
+            SelectOptionDict(value=addr, label=f"{addr}  {name} (not answering)")
+            for addr, name in current.items()
+            if addr not in self._discovered
+        ]
+        # Reconfigure keeps the current motors, even one that didn't answer this time, so a briefly
+        # silent motor isn't dropped. A first setup selects everything that answered.
+        default = list(current) if current else list(self._discovered)
+        return self.async_show_form(
+            step_id="motors",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_MOTORS, default=default): SelectSelector(
+                        SelectSelectorConfig(
+                            options=options, multiple=True, custom_value=True, mode=SelectSelectorMode.LIST
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+            description_placeholders={
+                "count": str(len(self._discovered)),
+                "missing": "".join(
+                    f"\n\nNot answering: `{a}` ({n})." for a, n in current.items() if a not in self._discovered
+                ),
+            },
         )
 
-    async def async_step_motors(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+    async def async_step_names(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Name each motor. The name becomes its device name (and, on first setup, its entity IDs)."""
+        current = self._current_motors()
         errors: dict[str, str] = {}
-        reconfiguring = self.source == SOURCE_RECONFIGURE
-        current: dict[str, str] = self._get_reconfigure_entry().data[CONF_MOTORS] if reconfiguring else {}
         if user_input is not None:
-            motors: dict[str, str] = {}
-            for role in ROLES:
-                if value := (user_input.get(role) or "").strip():
-                    try:
-                        motors[role] = sdn.format_address(sdn.parse_address(value))
-                    except ValueError:
-                        errors[role] = "invalid_address"
-            if not motors and not errors:
-                errors["base"] = "no_motors"
-            elif len(set(motors.values())) != len(motors):
-                errors["base"] = "duplicate_address"
-            if not errors and reconfiguring:
-                unique_id = "-".join(sorted(motors.values()))
+            motors = {addr: (user_input.get(addr) or "").strip() for addr in self._selected}
+            names = [n for n in motors.values() if n]
+            if len(names) != len(motors):
+                errors["base"] = "missing_name"
+            elif len({n.casefold() for n in names}) != len(names):
+                errors["base"] = "duplicate_name"
+            elif self.source == SOURCE_RECONFIGURE:
                 entry_id = self._get_reconfigure_entry().entry_id
                 if any(
-                    e.unique_id == unique_id and e.entry_id != entry_id
+                    e.unique_id == _unique_id(motors) and e.entry_id != entry_id
                     for e in self._async_current_entries(include_ignore=False)
                 ):
                     errors["base"] = "already_configured_other"
                 else:
                     return self._finish_reconfigure(motors)
-            if not errors:
-                await self.async_set_unique_id("-".join(sorted(motors.values())))
+            else:
+                await self.async_set_unique_id(_unique_id(motors))
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title="Screen Masking",
+                    title=DEFAULT_TITLE,
                     data={CONF_PORT: self._port, CONF_MOTORS: motors},
-                    options={
-                        CONF_PRESETS: DEFAULT_PRESETS,
-                        CONF_GROUP_MODE: GROUP_MODE_UNICAST,
-                        CONF_POLL_INTERVAL: DEFAULT_POLL_INTERVAL,
-                    },
+                    options={CONF_POLL_INTERVAL: DEFAULT_POLL_INTERVAL},
+                    subentries=[
+                        ConfigSubentryData(
+                            data={
+                                CONF_NAME: DEFAULT_GROUP_NAME,
+                                CONF_MOTORS: list(motors),
+                                CONF_PRESETS: DEFAULT_PRESETS,
+                                CONF_GROUP_MODE: GROUP_MODE_UNICAST,
+                            },
+                            subentry_type=SUBENTRY_PRESET_GROUP,
+                            title=DEFAULT_GROUP_NAME,
+                            unique_id=None,
+                        )
+                    ],
                 )
 
-        options = [
-            SelectOptionDict(value=addr, label=f"{addr}  {label}".strip())
-            for addr, label in self._discovered.items()
-        ] + [
-            SelectOptionDict(value=addr, label=f"{addr}  (not answering)")
-            for addr in current.values()
-            if addr not in self._discovered
-        ]
-        # Reconfigure keeps the current assignments, even for a motor that didn't answer this time,
-        # so a briefly silent motor isn't dropped. Then pre-fill empty roles by matching motor labels
-        # like "Top"/"Left", else in discovery order.
-        defaults: dict[str, str] = dict(current)
-        remaining = [a for a in self._discovered if a not in current.values()]
-        for role in ROLES:
-            if role in defaults:
-                continue
-            match = next((a for a in remaining if role in self._discovered[a].lower()), None)
-            if match:
-                defaults[role] = match
-                remaining.remove(match)
-        for role in ROLES:
-            if role not in defaults and remaining:
-                defaults[role] = remaining.pop(0)
+        def default_name(addr: str) -> str:
+            return current.get(addr) or self._discovered.get(addr) or f"Motor {addr}"
 
-        selector = SelectSelector(
-            SelectSelectorConfig(options=options, custom_value=True, mode=SelectSelectorMode.DROPDOWN)
-        )
         schema = vol.Schema(
             {
-                vol.Optional(role, description={"suggested_value": defaults.get(role)}): selector
-                for role in ROLES
+                vol.Required(addr, default=(user_input or {}).get(addr, default_name(addr))): TextSelector()
+                for addr in self._selected
             }
         )
-        return self.async_show_form(
-            step_id="motors",
-            data_schema=schema,
-            errors=errors,
-            description_placeholders={
-                "count": str(len(self._discovered)),
-                "found": "\n".join(f"- `{a}` {l}" for a, l in self._discovered.items()) or "- none",
-                "missing": "".join(
-                    f"\n\nAssigned but not answering: `{a}` ({r.title()})."
-                    for r, a in current.items()
-                    if a not in self._discovered
-                ),
-            },
+        return self.async_show_form(step_id="names", data_schema=schema, errors=errors)
+
+    def _finish_reconfigure(self, motors: dict[str, str]) -> ConfigFlowResult:
+        entry = self._get_reconfigure_entry()
+        removed = set(entry.data[CONF_MOTORS]) - set(motors)
+        registry = dr.async_get(self.hass)
+        for addr in removed:
+            if device := get_device(registry, addr, entry.entry_id):
+                registry.async_remove_device(device.id)
+        # Preset groups keep any removed motor in their stored list: the coordinator ignores addresses
+        # that aren't configured motors, and the group form only offers (and saves) current ones. Rewriting
+        # the subentries here would fire a second reload on top of the one this update triggers.
+        # The entry's update listener reloads it.
+        return self.async_update_and_abort(
+            entry,
+            unique_id=_unique_id(motors),
+            data_updates={CONF_PORT: self._port, CONF_MOTORS: motors},
         )
 
 
-class SdnOptionsFlow(OptionsFlow):
-    """Presets and behaviour."""
+class PresetGroupSubentryFlow(ConfigSubentryFlow):
+    """Add or edit a preset group: motors that move to the same intermediate position (IP) together."""
 
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        return await self._async_step_group("user", user_input, None)
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        return await self._async_step_group("reconfigure", user_input, self._get_reconfigure_subentry().data)
+
+    async def _async_step_group(
+        self, step_id: str, user_input: dict[str, Any] | None, current: Any
+    ) -> SubentryFlowResult:
+        entry = self._get_entry()
+        motors: dict[str, str] = dict(entry.data[CONF_MOTORS])
         errors: dict[str, str] = {}
         if user_input is not None:
+            name = user_input[CONF_NAME].strip()
+            members = [a for a in motors if a in user_input.get(CONF_MOTORS, [])]
+            editing = self._get_reconfigure_subentry().subentry_id if step_id == "reconfigure" else None
+            others = [
+                s.title
+                for s in entry.subentries.values()
+                if s.subentry_type == SUBENTRY_PRESET_GROUP and s.subentry_id != editing
+            ]
+            if not name:
+                errors[CONF_NAME] = "missing_name"
+            elif name.casefold() in {t.casefold() for t in others}:
+                errors[CONF_NAME] = "duplicate_group"
+            if not members:
+                errors[CONF_MOTORS] = "no_motors"
             try:
                 parse_presets(user_input[CONF_PRESETS])
             except ValueError:
                 errors[CONF_PRESETS] = "invalid_presets"
-            else:
-                user_input[CONF_POLL_INTERVAL] = int(user_input[CONF_POLL_INTERVAL])
-                return self.async_create_entry(data=user_input)
+            if user_input[CONF_GROUP_MODE] == GROUP_MODE_BROADCAST and len(members) != len(motors):
+                # A broadcast reaches every motor on the bus, not just the group's.
+                errors[CONF_GROUP_MODE] = "broadcast_needs_all_motors"
+            if not errors:
+                data = {
+                    CONF_NAME: name,
+                    CONF_MOTORS: members,
+                    CONF_PRESETS: user_input[CONF_PRESETS],
+                    CONF_GROUP_MODE: user_input[CONF_GROUP_MODE],
+                }
+                if step_id == "user":
+                    return self.async_create_entry(title=name, data=data)
+                # The entry's update listener reloads it.
+                return self.async_update_and_abort(entry, self._get_reconfigure_subentry(), title=name, data=data)
 
-        opts = {**self.config_entry.options, **(user_input or {})}
+        values = {**(current or {}), **(user_input or {})}
         schema = vol.Schema(
             {
-                vol.Required(CONF_PRESETS, default=opts.get(CONF_PRESETS, DEFAULT_PRESETS)): TextSelector(
+                vol.Required(CONF_NAME, default=values.get(CONF_NAME, "")): TextSelector(),
+                vol.Required(CONF_MOTORS, default=list(values.get(CONF_MOTORS, motors))): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[SelectOptionDict(value=a, label=f"{n} ({a})") for a, n in motors.items()],
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                    )
+                ),
+                vol.Required(CONF_PRESETS, default=values.get(CONF_PRESETS, DEFAULT_PRESETS)): TextSelector(
                     TextSelectorConfig(multiline=True)
                 ),
-                vol.Required(CONF_GROUP_MODE, default=opts.get(CONF_GROUP_MODE, GROUP_MODE_UNICAST)): SelectSelector(
+                vol.Required(CONF_GROUP_MODE, default=values.get(CONF_GROUP_MODE, GROUP_MODE_UNICAST)): SelectSelector(
                     SelectSelectorConfig(
                         options=[GROUP_MODE_UNICAST, GROUP_MODE_BROADCAST],
                         translation_key=CONF_GROUP_MODE,
                         mode=SelectSelectorMode.LIST,
                     )
                 ),
+            }
+        )
+        return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
+
+
+class SdnOptionsFlow(OptionsFlow):
+    """Polling behaviour (presets live in the preset groups)."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data={CONF_POLL_INTERVAL: int(user_input[CONF_POLL_INTERVAL])})
+
+        schema = vol.Schema(
+            {
                 vol.Required(
-                    CONF_POLL_INTERVAL, default=opts.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
+                    CONF_POLL_INTERVAL,
+                    default=self.config_entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL),
                 ): NumberSelector(
                     NumberSelectorConfig(min=5, max=600, step=1, unit_of_measurement="s", mode=NumberSelectorMode.BOX)
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="init", data_schema=schema)

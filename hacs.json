@@ -1,5 +1,5 @@
 {
-  "name": "Somfy SDN Screen Masking",
+  "name": "Somfy SDN",
   "homeassistant": "2026.5.0",
   "render_readme": true
 }

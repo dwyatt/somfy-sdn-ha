@@ -1,4 +1,4 @@
-"""One cover per masking motor, plus the per-motor positioning/IP/limit actions."""
+"""One cover per SDN motor, plus the per-motor positioning/IP/limit actions."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from .const import (
     SERVICE_SET_LIMIT,
 )
 from .entity import SdnMotorEntity
-from .sdn import Direction, MoveTo
+from .pysomfysdn.protocol import Direction, MoveTo
 
 IP_INDEX = vol.All(vol.Coerce(int), vol.Range(min=1, max=16))
 SIGNED_PULSES = vol.All(vol.Coerce(int), vol.Range(min=-65535, max=65535), vol.NotIn([0]))
@@ -79,7 +79,7 @@ async def async_setup_entry(
 
 
 class SdnCover(SdnMotorEntity, CoverEntity):
-    """A masking shade.
+    """A motorized shade.
 
     Home Assistant: 100 = open = shade at its UP limit (rolled up / screen uncovered).
     Somfy SDN:        0 % = UP limit (0 pulses), 100 % = DOWN limit.
@@ -118,7 +118,7 @@ class SdnCover(SdnMotorEntity, CoverEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         state = self.state_data
-        attrs: dict[str, Any] = {"sdn_address": self.motor.address, "role": self.motor.role}
+        attrs: dict[str, Any] = {"sdn_address": self.motor.address}
         if state:
             attrs["intermediate_position"] = state.ip
             attrs["position_pulses"] = state.pulses

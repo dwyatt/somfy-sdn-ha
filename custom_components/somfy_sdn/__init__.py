@@ -1,4 +1,4 @@
-"""Somfy SDN (RS485) screen masking via an ESPHome serial proxy."""
+"""Somfy SDN (RS485) motors via an ESPHome serial proxy or any serial port."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 
-from .bus import SdnBus, SdnError
 from .const import CONF_PORT, DOMAIN
 from .coordinator import SdnCoordinator
+from .pysomfysdn.bus import SdnBus, SdnError
 
 PLATFORMS = [Platform.BUTTON, Platform.COVER, Platform.NUMBER, Platform.SELECT, Platform.TEXT]
 
@@ -35,13 +35,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: SdnConfigEntry) -> bool:
 
     entry.runtime_data = coordinator
 
-    dr.async_get(hass).async_get_or_create(
+    hub = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, entry.entry_id)},
         name=entry.title,
         manufacturer="Somfy",
-        model="SDN masking controller",
+        model="SDN controller",
     )
+    coordinator.hub_device_id = hub.id
 
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -59,3 +60,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: SdnConfigEntry) -> bool
     if unloaded:
         await entry.runtime_data.bus.close()
     return unloaded
+

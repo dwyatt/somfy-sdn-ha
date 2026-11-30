@@ -1,15 +1,23 @@
 {
   "domain": "somfy_sdn",
-  "name": "Somfy SDN Screen Masking",
-  "after_dependencies": ["esphome"],
+  "name": "Somfy SDN",
+  "after_dependencies": [
+    "esphome"
+  ],
   "codeowners": [],
   "config_flow": true,
-  "dependencies": ["usb"],
-  "documentation": "https://github.com/dwyatt/somfy-sdn-masking",
+  "dependencies": [
+    "usb"
+  ],
+  "documentation": "https://github.com/dwyatt/somfy-sdn-ha",
   "integration_type": "hub",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/dwyatt/somfy-sdn-masking/issues",
-  "loggers": ["custom_components.somfy_sdn"],
-  "requirements": ["serialx>=1.2.0"],
-  "version": "0.3.0b1"
+  "issue_tracker": "https://github.com/dwyatt/somfy-sdn-ha/issues",
+  "loggers": [
+    "custom_components.somfy_sdn"
+  ],
+  "requirements": [
+    "serialx>=1.2.0"
+  ],
+  "version": "0.4.0b1"
 }

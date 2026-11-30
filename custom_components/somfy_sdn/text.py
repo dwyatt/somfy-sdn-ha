@@ -1,4 +1,4 @@
-"""Per-motor label stored in the motor (shown by discovery and used to pre-fill the masking edges)."""
+"""Per-motor label stored in the motor (shown by discovery and used as the default motor name)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import SdnConfigEntry
 from .entity import SdnMotorEntity
-from .sdn import LABEL_LEN
+from .pysomfysdn.protocol import LABEL_LEN
 
 
 async def async_setup_entry(

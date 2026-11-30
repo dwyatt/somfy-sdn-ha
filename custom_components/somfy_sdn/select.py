@@ -1,4 +1,4 @@
-"""Masking preset selector (moves every motor to the same IP index), plus per-motor direction."""
+"""Preset selector per preset group (moves the group's motors to the same IP index), plus per-motor direction."""
 
 from __future__ import annotations
 
@@ -13,17 +13,18 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import SdnConfigEntry
 from .const import ATTR_IP, ATTR_PRESET, SERVICE_SAVE_PRESET
-from .entity import SdnHubEntity, SdnMotorEntity
-from .sdn import MotorDirection
+from .coordinator import PresetGroup
+from .entity import SdnGroupEntity, SdnMotorEntity
+from .pysomfysdn.protocol import MotorDirection
 
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: SdnConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data
-    entities: list[SelectEntity] = [SdnPresetSelect(coordinator)]
-    entities += [SdnDirectionSelect(coordinator, motor) for motor in coordinator.motors]
-    async_add_entities(entities)
+    async_add_entities(SdnDirectionSelect(coordinator, motor) for motor in coordinator.motors)
+    for group in coordinator.groups.values():
+        async_add_entities([SdnPresetSelect(coordinator, group)], config_subentry_id=group.id)
     entity_platform.async_get_current_platform().async_register_entity_service(
         SERVICE_SAVE_PRESET,
         {
@@ -34,28 +35,35 @@ async def async_setup_entry(
     )
 
 
-class SdnPresetSelect(SdnHubEntity, SelectEntity):
+class SdnPresetSelect(SdnGroupEntity, SelectEntity):
     _attr_translation_key = "preset"
 
-    def __init__(self, coordinator) -> None:
-        super().__init__(coordinator, "preset")
-        self._by_name = {name: ip for ip, name in coordinator.presets.items()}
-        self._attr_options = list(coordinator.presets.values())
+    def __init__(self, coordinator, group: PresetGroup) -> None:
+        super().__init__(coordinator, group, "preset")
+        self._by_name = {name: ip for ip, name in group.presets.items()}
+        self._attr_options = list(group.presets.values())
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.preset_group.motors)
 
     @property
     def current_option(self) -> str | None:
-        ip = self.coordinator.current_preset_ip
-        return self.coordinator.presets.get(ip) if ip is not None else None
+        ip = self.coordinator.current_group_ip(self.preset_group.id)
+        return self.preset_group.presets.get(ip) if ip is not None else None
 
     @property
-    def extra_state_attributes(self) -> dict[str, int | None]:
-        return {"intermediate_position": self.coordinator.current_preset_ip}
+    def extra_state_attributes(self) -> dict[str, object]:
+        return {
+            "intermediate_position": self.coordinator.current_group_ip(self.preset_group.id),
+            "motors": [m.address for m in self.preset_group.motors],
+        }
 
     async def async_select_option(self, option: str) -> None:
-        await self.coordinator.async_move_all_to_ip(self._by_name[option])
+        await self.coordinator.async_move_group_to_ip(self.preset_group.id, self._by_name[option])
 
     async def async_save_preset(self, preset: str | None = None, ip: int | None = None) -> None:
-        """Store every motor's current position as this preset's IP."""
+        """Store the current position of every motor in this group as this preset's IP."""
         if preset is not None:
             if preset not in self._by_name:
                 raise ServiceValidationError(f"Unknown preset {preset!r}; options are {self.options}")
@@ -64,7 +72,7 @@ class SdnPresetSelect(SdnHubEntity, SelectEntity):
             ip = self._by_name[preset]
         if ip is None:
             raise ServiceValidationError("Give a preset name or an IP index")
-        await self.coordinator.async_save_preset(ip)
+        await self.coordinator.async_save_group_preset(self.preset_group.id, ip)
 
 
 class SdnDirectionSelect(SdnMotorEntity, SelectEntity):
@@ -89,4 +97,4 @@ class SdnDirectionSelect(SdnMotorEntity, SelectEntity):
 
     async def async_save_preset(self, preset: str | None = None, ip: int | None = None) -> None:
         # save_preset is registered for every select on this platform; it only applies to the preset select.
-        raise ServiceValidationError("Save presets on the Masking preset select, not on a motor direction select")
+        raise ServiceValidationError("Save presets on a preset group's Preset select, not on a motor direction select")

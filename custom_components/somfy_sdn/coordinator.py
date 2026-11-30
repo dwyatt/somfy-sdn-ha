@@ -1,8 +1,8 @@
-"""Polling coordinator and command layer for the SDN masking motors."""
+"""Polling coordinator and command layer for the SDN motors."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 import logging
 import time
@@ -14,11 +14,10 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from . import sdn
-from .bus import SdnBus, SdnError, SdnTimeout
 from .const import (
     CONF_GROUP_MODE,
     CONF_MOTORS,
+    CONF_NAME,
     CONF_POLL_INTERVAL,
     CONF_PRESETS,
     DEFAULT_JOG_STEP,
@@ -34,10 +33,13 @@ from .const import (
     IP_MODE_PULSES,
     LIMIT_MODE_CURRENT,
     LIMIT_MODE_PULSES,
-    ROLES,
+    SUBENTRY_PRESET_GROUP,
     parse_presets,
 )
-from .sdn import IntermediatePosition, IpFunction, Limit, LimitFunction, Limits, Msg, MoveTo
+from .helpers import get_device
+from .pysomfysdn import protocol as sdn
+from .pysomfysdn.bus import SdnBus, SdnError, SdnTimeout
+from .pysomfysdn.protocol import IntermediatePosition, IpFunction, Limit, LimitFunction, Limits, Msg, MoveTo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,12 +55,23 @@ class MotorState:
 
 @dataclass(frozen=True, slots=True)
 class Motor:
-    role: str
+    name: str
     address: str
 
     @property
     def addr(self) -> bytes:
         return sdn.parse_address(self.address)
+
+
+@dataclass(slots=True)
+class PresetGroup:
+    """Motors that move to the same IP together (a config subentry)."""
+
+    id: str
+    name: str
+    motors: list[Motor]
+    presets: dict[int, str] = field(default_factory=dict)  # IP index -> preset name
+    broadcast: bool = False  # only honoured when the group holds every motor on the bus
 
 
 class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
@@ -79,13 +92,26 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             request_refresh_debouncer=Debouncer(hass, _LOGGER, cooldown=0.3, immediate=True),
         )
         self.bus = bus
-        self.motors = [
-            Motor(role, addr)
-            for role in ROLES
-            if (addr := entry.data[CONF_MOTORS].get(role))
-        ]
-        self.presets = parse_presets(entry.options.get(CONF_PRESETS, DEFAULT_PRESETS))
-        self.broadcast = entry.options.get(CONF_GROUP_MODE) == GROUP_MODE_BROADCAST
+        self.hub_device_id: str | None = None  # set by async_setup_entry once the hub device exists
+        self.motors = [Motor(name, address) for address, name in entry.data[CONF_MOTORS].items()]
+        by_address = {m.address: m for m in self.motors}
+        self.groups: dict[str, PresetGroup] = {}
+        for subentry_id, subentry in entry.subentries.items():
+            if subentry.subentry_type != SUBENTRY_PRESET_GROUP:
+                continue
+            data = subentry.data
+            try:
+                presets = parse_presets(data.get(CONF_PRESETS, DEFAULT_PRESETS))
+            except ValueError as err:
+                _LOGGER.warning("Preset group %s has invalid presets: %s", subentry.title, err)
+                presets = {}
+            self.groups[subentry_id] = PresetGroup(
+                id=subentry_id,
+                name=data.get(CONF_NAME, subentry.title),
+                motors=[by_address[a] for a in data.get(CONF_MOTORS, []) if a in by_address],
+                presets=presets,
+                broadcast=data.get(CONF_GROUP_MODE) == GROUP_MODE_BROADCAST,
+            )
         self._fast_until = 0.0
         # Settings read from the motors (refreshed at startup and after every change)
         self.limits: dict[str, Limits | None] = {}
@@ -126,15 +152,15 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
                 (await self.bus.request(motor.addr, Msg.GET_MOTOR_POSITION, Msg.POST_MOTOR_POSITION)).data
             )
         except SdnTimeout:
-            _LOGGER.debug("Motor %s (%s) did not answer", motor.role, motor.address)
+            _LOGGER.debug("Motor %s (%s) did not answer", motor.name, motor.address)
             return MotorState(available=False)
         except (SdnError, ValueError) as err:
-            _LOGGER.debug("Motor %s (%s) poll failed: %s", motor.role, motor.address, err)
+            _LOGGER.debug("Motor %s (%s) poll failed: %s", motor.name, motor.address, err)
             return MotorState(available=False)
         if status.status in (sdn.MotorStatus.BLOCKED, sdn.MotorStatus.LOCKED) or status.cause >= 0x20 and status.cause != 0xFF:
             _LOGGER.warning(
-                "Masking motor %s (%s) status=%s cause=%s",
-                motor.role,
+                "SDN motor %s (%s) status=%s cause=%s",
+                motor.name,
                 motor.address,
                 sdn.MotorStatus(status.status).name if status.status <= 3 else status.status,
                 status.cause_text,
@@ -153,21 +179,22 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         msg: Msg,
         data: bytes,
         *,
-        allow_broadcast: bool = False,
+        broadcast: bool = False,
         boost: bool = True,
     ) -> None:
         errors: list[str] = []
         try:
             await self.bus.connect()
-            if allow_broadcast and self.broadcast and len(motors) > 1 and len(motors) == len(self.motors):
-                # One frame, all motors start together. Multicast gets no ACK, so errors are silent.
+            if broadcast and len(motors) > 1 and set(motors) == set(self.motors):
+                # One frame, all motors start together. It reaches every motor on the bus, so it's only
+                # used when the command is meant for all of them. Multicast gets no ACK: errors are silent.
                 await self.bus.send(sdn.BROADCAST, msg, data)
             else:
                 for motor in motors:
                     try:
                         await self.bus.command(motor.addr, msg, data)
                     except SdnError as err:
-                        errors.append(f"{motor.role}: {err}")
+                        errors.append(f"{motor.name}: {err}")
         except (SdnError, OSError, ConnectionError, TimeoutError) as err:
             raise HomeAssistantError(f"SDN bus error: {err}") from err
         finally:
@@ -175,7 +202,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
                 self._boost()
             await self.async_request_refresh()
         if errors:
-            raise HomeAssistantError("Masking command failed for " + "; ".join(errors))
+            raise HomeAssistantError("SDN command failed for " + "; ".join(errors))
 
     def motor(self, address: str) -> Motor:
         return next(m for m in self.motors if m.address == address)
@@ -188,10 +215,17 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
 
     async def async_stop(self, address: str | None = None) -> None:
         motors = self.motors if address is None else [self.motor(address)]
-        await self._command(motors, Msg.CTRL_STOP, sdn.STOP_DATA, allow_broadcast=True)
+        # Stopping everything broadcasts if a preset group that holds every motor is set to broadcast.
+        broadcast = address is None and any(
+            g.broadcast and set(g.motors) == set(self.motors) for g in self.groups.values()
+        )
+        await self._command(motors, Msg.CTRL_STOP, sdn.STOP_DATA, broadcast=broadcast)
 
-    async def async_move_all_to_ip(self, ip: int) -> None:
-        await self._command(self.motors, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, ip), allow_broadcast=True)
+    async def async_move_group_to_ip(self, group_id: str, ip: int) -> None:
+        group = self.groups[group_id]
+        await self._command(
+            group.motors, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, ip), broadcast=group.broadcast
+        )
 
     # ---- precise positioning (encoder pulses; 0 = up limit, increasing downward)
 
@@ -220,7 +254,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
                 (await self.bus.request(motor.addr, Msg.GET_MOTOR_POSITION, Msg.POST_MOTOR_POSITION)).data
             ).pulses
         except (SdnError, OSError, ConnectionError, TimeoutError, ValueError) as err:
-            raise HomeAssistantError(f"Could not read the position of {motor.role}: {err}") from err
+            raise HomeAssistantError(f"Could not read the position of {motor.name}: {err}") from err
         limits = self.limits.get(address)
         target = max(0, current + pulses)
         if limits is not None:
@@ -259,12 +293,13 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         finally:
             await self.async_read_settings([motor], ips=None if ip == 0 else [ip])
 
-    async def async_save_preset(self, ip: int) -> None:
-        """Store every motor's current position as IP ``ip``."""
+    async def async_save_group_preset(self, group_id: str, ip: int) -> None:
+        """Store the current position of every motor in the group as IP ``ip``."""
+        motors = self.groups[group_id].motors
         try:
-            await self._command(self.motors, Msg.SET_MOTOR_IP, sdn.set_ip_data(IpFunction.CURRENT_POSITION, ip), boost=False)
+            await self._command(motors, Msg.SET_MOTOR_IP, sdn.set_ip_data(IpFunction.CURRENT_POSITION, ip), boost=False)
         finally:
-            await self.async_read_settings(self.motors, ips=[ip])
+            await self.async_read_settings(motors, ips=[ip])
 
     # ---- limits
 
@@ -313,7 +348,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             await self.async_read_config([motor])
             current = self.speeds.get(address)
             if current is None:
-                raise HomeAssistantError(f"Could not read the current speeds of {motor.role}")
+                raise HomeAssistantError(f"Could not read the current speeds of {motor.name}")
         speed = current.up if speed is None else speed
         slow = current.slow if slow is None else slow
         try:
@@ -385,7 +420,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             except (SdnError, ValueError) as err:
                 _LOGGER.debug("Could not read firmware/serial of %s: %s", motor.address, err)
                 continue
-            if device := registry.async_get_device(identifiers={(DOMAIN, motor.address)}):
+            if device := get_device(registry, motor.address, self.config_entry.entry_id):
                 registry.async_update_device(device.id, sw_version=f"{app}, stack {stack}", serial_number=serial or None)
 
     async def async_read_settings(self, motors: list[Motor] | None = None, ips: list[int] | None = None) -> None:
@@ -408,12 +443,11 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
 
     # ------------------------------------------------------------------ derived state
 
-    @property
-    def current_preset_ip(self) -> int | None:
-        """IP index all motors are parked at, if they agree."""
+    def current_group_ip(self, group_id: str) -> int | None:
+        """IP index every motor in the group is parked at, if they agree."""
         if not self.data:
             return None
-        states = [self.data.get(m.address) for m in self.motors]
+        states = [self.data.get(m.address) for m in self.groups[group_id].motors]
         if not states or any(s is None or not s.available or s.ip is None for s in states):
             return None
         if any(s.status and s.status.running for s in states):

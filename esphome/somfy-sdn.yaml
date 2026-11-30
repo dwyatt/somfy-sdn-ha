@@ -3,8 +3,8 @@
 # Needs ESPHome 2026.5 or newer (serial_proxy) and Home Assistant 2026.5 or newer.
 
 substitutions:
-  name: screen-masking
-  friendly_name: Screen Masking
+  name: somfy-sdn
+  friendly_name: Somfy SDN
 
 esphome:
   name: ${name}
@@ -26,11 +26,11 @@ logger:
 
 api:
   encryption:
-    key: !secret screen_masking_api_key
+    key: !secret somfy_sdn_api_key
 
 ota:
   - platform: esphome
-    password: !secret screen_masking_ota_password
+    password: !secret somfy_sdn_ota_password
 
 wifi:
   ssid: !secret wifi_ssid

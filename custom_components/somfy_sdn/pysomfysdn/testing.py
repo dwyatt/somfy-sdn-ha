@@ -1,17 +1,17 @@
-"""In-memory simulation of Sonesse 30 RS485 motors on an SDN bus (for tests and the CLI --simulate flag)."""
+"""In-memory simulation of Sonesse 30 RS485 motors on an SDN bus (for tests and the CLI --simulate flag).
+
+Models the behaviour observed on real Sonesse 30 RS485 motors, e.g. the 10-pulse minimum jog, one rolling
+speed for both directions, and direction reversal mirroring the limits and IPs.
+"""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-import pathlib
 import random
-import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "custom_components" / "somfy_sdn"))
-
-import sdn  # noqa: E402
-from sdn import BROADCAST, Frame, FrameDecoder, Msg, MoveTo, encode  # noqa: E402
+from . import protocol as sdn
+from .protocol import BROADCAST, Frame, FrameDecoder, Msg, MoveTo, encode
 
 
 @dataclass

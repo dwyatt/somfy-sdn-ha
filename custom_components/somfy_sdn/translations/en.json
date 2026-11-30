@@ -3,42 +3,44 @@
     "step": {
       "user": {
         "title": "SDN serial port",
-        "description": "Choose the RS485 serial proxy port on the ESPHome masking controller. Home Assistant will search the bus for Somfy motors.",
+        "description": "Choose the serial port wired to the Somfy SDN bus, such as an ESPHome serial proxy or a USB-RS485 adapter. Home Assistant will search the bus for Somfy motors.",
         "data": {
           "port": "Serial port"
         },
         "data_description": {
-          "port": "The ESPHome serial proxy port (listed under Serial proxies) wired to the Somfy power panel."
+          "port": "The serial port (for an ESPHome serial proxy, listed under Serial proxies) wired to the SDN bus."
         }
       },
       "reconfigure": {
         "title": "Rescan the SDN bus",
-        "description": "Home Assistant will search the bus for Somfy motors again, then let you reassign the masking edges. Presets and other options are kept.",
+        "description": "Home Assistant will search the bus for Somfy motors again, then let you change which motors are used and what they're called. Preset groups and other options are kept.",
         "data": {
           "port": "Serial port"
         },
         "data_description": {
-          "port": "The ESPHome serial proxy port wired to the Somfy power panel. Leave it as is to rescan the current port."
+          "port": "The serial port wired to the SDN bus. Leave it as is to rescan the current port."
         }
       },
       "motors": {
-        "title": "Assign masking motors",
-        "description": "Found {count} motor(s):\n{found}{missing}\n\nPick which motor drives each masking edge, or type an address from the motor label (AA.BB.CC). Leave an edge empty if it is not used.",
+        "title": "Choose motors",
+        "description": "Found {count} motor(s).{missing}\n\nSelect the motors to control. You can also type an address from a motor label (AA.BB.CC).",
         "data": {
-          "top": "Top",
-          "bottom": "Bottom",
-          "left": "Left",
-          "right": "Right"
+          "motors": "Motors"
         }
+      },
+      "names": {
+        "title": "Name the motors",
+        "description": "Each motor becomes a device with this name. Entity IDs are based on the name when a motor is first added, for example `cover.living_room_left`."
       }
     },
     "error": {
       "cannot_connect": "Could not open the serial port. Check that the ESPHome device is online and the port isn't used by another integration.",
       "unknown": "Unexpected error, see the log.",
       "invalid_address": "Not a valid SDN address (expected AA.BB.CC).",
-      "no_motors": "Assign at least one motor.",
-      "duplicate_address": "The same motor is assigned twice.",
-      "already_configured_other": "These motors are already used by another masking entry."
+      "no_motors": "Select at least one motor.",
+      "missing_name": "Give every motor a name.",
+      "duplicate_name": "Two motors have the same name.",
+      "already_configured_other": "These motors are already used by another Somfy SDN entry."
     },
     "abort": {
       "already_configured": "These motors are already configured.",
@@ -48,21 +50,66 @@
   "options": {
     "step": {
       "init": {
-        "title": "Masking options",
+        "title": "Somfy SDN options",
+        "description": "Presets are set per preset group: open the integration's page and edit a group, or add one.",
         "data": {
-          "presets": "Presets",
-          "group_mode": "Preset start mode",
           "poll_interval": "Idle polling interval"
         },
         "data_description": {
-          "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
-          "group_mode": "Unicast sends to each motor in turn and reports errors. Broadcast sends one frame so all motors start together, but failures are not reported (and every SDN motor on the bus will respond).",
           "poll_interval": "How often to refresh positions while nothing is moving."
         }
       }
-    },
-    "error": {
-      "invalid_presets": "Use one line per preset as `<1-16>: <name>`, with no duplicate indexes or names."
+    }
+  },
+  "config_subentries": {
+    "preset_group": {
+      "entry_type": "Preset group",
+      "initiate_flow": {
+        "user": "Add preset group",
+        "reconfigure": "Edit preset group"
+      },
+      "step": {
+        "user": {
+          "title": "Preset group",
+          "description": "Motors in a group move to the same intermediate position (IP) together, chosen from the group's Preset select. Each motor goes to its own stored position for that IP.",
+          "data": {
+            "name": "Name",
+            "motors": "Motors",
+            "presets": "Presets",
+            "group_mode": "Preset start mode"
+          },
+          "data_description": {
+            "name": "For example, Screen Masking. It becomes the group's device name.",
+            "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
+            "group_mode": "Unicast sends to each motor in turn and reports errors. Broadcast sends one frame so all motors start together, but failures are not reported, and every SDN motor on the bus responds, so it needs a group that contains every motor."
+          }
+        },
+        "reconfigure": {
+          "title": "Preset group",
+          "description": "Motors in a group move to the same intermediate position (IP) together, chosen from the group's Preset select. Each motor goes to its own stored position for that IP.",
+          "data": {
+            "name": "Name",
+            "motors": "Motors",
+            "presets": "Presets",
+            "group_mode": "Preset start mode"
+          },
+          "data_description": {
+            "name": "For example, Screen Masking. It becomes the group's device name.",
+            "presets": "One per line as `<IP index>: <name>`, e.g. `2: Scope 2.39:1`. The index is the intermediate position (IP 1-16) stored in each motor.",
+            "group_mode": "Unicast sends to each motor in turn and reports errors. Broadcast sends one frame so all motors start together, but failures are not reported, and every SDN motor on the bus responds, so it needs a group that contains every motor."
+          }
+        }
+      },
+      "error": {
+        "missing_name": "Give the group a name.",
+        "duplicate_group": "Another preset group already has this name.",
+        "no_motors": "Select at least one motor.",
+        "invalid_presets": "Use one line per preset as `<1-16>: <name>`, with no duplicate indexes or names.",
+        "broadcast_needs_all_motors": "Broadcast reaches every motor on the bus, so it's only available for a group that contains every motor. Use Unicast."
+      },
+      "abort": {
+        "reconfigure_successful": "Preset group updated."
+      }
     }
   },
   "selector": {
@@ -96,7 +143,7 @@
   "entity": {
     "select": {
       "preset": {
-        "name": "Masking preset"
+        "name": "Preset"
       },
       "direction": {
         "name": "Motor direction",
@@ -140,7 +187,7 @@
   "services": {
     "move_to_ip": {
       "name": "Move to intermediate position",
-      "description": "Moves masking motors to one of the intermediate positions (IP) stored in them.",
+      "description": "Moves SDN motors to one of the intermediate positions (IP) stored in them.",
       "fields": {
         "ip": {
           "name": "IP index",
@@ -150,7 +197,7 @@
     },
     "move_to_pulses": {
       "name": "Move to encoder position",
-      "description": "Moves masking motors to an absolute position in encoder pulses, counted from the up limit (0).",
+      "description": "Moves SDN motors to an absolute position in encoder pulses, counted from the up limit (0).",
       "fields": {
         "pulses": {
           "name": "Pulses",
@@ -160,7 +207,7 @@
     },
     "jog": {
       "name": "Jog by pulses",
-      "description": "Moves masking motors by a number of encoder pulses relative to where they are. Stops at the limits.",
+      "description": "Moves SDN motors by a number of encoder pulses relative to where they are. Stops at the limits.",
       "fields": {
         "pulses": {
           "name": "Pulses",
@@ -170,7 +217,7 @@
     },
     "set_ip": {
       "name": "Set intermediate position",
-      "description": "Stores, changes or deletes an intermediate position (IP) in masking motors.",
+      "description": "Stores, changes or deletes an intermediate position (IP) in SDN motors.",
       "fields": {
         "ip": {
           "name": "IP index",
@@ -187,12 +234,12 @@
       }
     },
     "save_preset": {
-      "name": "Save masking preset",
-      "description": "Stores the current position of every masking motor as a preset's intermediate position.",
+      "name": "Save preset",
+      "description": "Stores the current position of every motor in a preset group as one of its presets.",
       "fields": {
         "preset": {
           "name": "Preset",
-          "description": "Preset name as shown in the selector."
+          "description": "Preset name as shown in the group's Preset select."
         },
         "ip": {
           "name": "IP index",
@@ -202,7 +249,7 @@
     },
     "set_limit": {
       "name": "Set motor limit",
-      "description": "Sets a masking motor's up or down end limit. The up limit is the 0-pulse reference, so changing it shifts all pulse positions.",
+      "description": "Sets an SDN motor's up or down end limit. The up limit is the 0-pulse reference, so changing it shifts all pulse positions.",
       "fields": {
         "limit": {
           "name": "Limit",
@@ -220,7 +267,7 @@
     },
     "limit_jog": {
       "name": "Limit adjustment jog",
-      "description": "Jogs a masking motor by encoder pulses for limit setting. Unlike Jog, this can move past the current limits; use small steps.",
+      "description": "Jogs an SDN motor by encoder pulses for limit setting. Unlike Jog, this can move past the current limits; use small steps.",
       "fields": {
         "pulses": {
           "name": "Pulses",
@@ -230,7 +277,7 @@
     },
     "read_settings": {
       "name": "Read motor settings",
-      "description": "Re-reads the limits, stored intermediate positions, speeds, direction and label from masking motors."
+      "description": "Re-reads the limits, stored intermediate positions, speeds, direction and label from SDN motors."
     }
   }
 }

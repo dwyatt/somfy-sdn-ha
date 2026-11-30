@@ -6,11 +6,12 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import Motor, MotorState, SdnCoordinator
+from .coordinator import Motor, MotorState, PresetGroup, SdnCoordinator
+from .helpers import via_hub
 
 
 class SdnHubEntity(CoordinatorEntity[SdnCoordinator]):
-    """Entity attached to the masking controller (all motors)."""
+    """Entity attached to the SDN controller (all motors)."""
 
     _attr_has_entity_name = True
 
@@ -32,11 +33,11 @@ class SdnMotorEntity(CoordinatorEntity[SdnCoordinator]):
         self._attr_unique_id = motor.address
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, motor.address)},
-            name=f"Masking {motor.role.title()}",
+            name=motor.name,
             manufacturer="Somfy",
             model="Sonesse 30 RS485",
             # serial_number and sw_version are read from the motor (SdnCoordinator.async_read_device_info)
-            via_device=(DOMAIN, coordinator.config_entry.entry_id),
+            **via_hub(coordinator.hub_device_id, coordinator.config_entry.entry_id),
         )
 
     @property
@@ -47,3 +48,21 @@ class SdnMotorEntity(CoordinatorEntity[SdnCoordinator]):
     def available(self) -> bool:
         state = self.state_data
         return super().available and state is not None and state.available
+
+
+class SdnGroupEntity(CoordinatorEntity[SdnCoordinator]):
+    """Entity for a preset group; each group gets its own device under the controller."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: SdnCoordinator, group: PresetGroup, key: str) -> None:
+        super().__init__(coordinator)
+        self.preset_group = group  # not `group`: Entity.group is Home Assistant's entity-group feature
+        self._attr_unique_id = f"{group.id}_{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, group.id)},
+            name=group.name,
+            manufacturer="Somfy",
+            model="SDN preset group",
+            **via_hub(coordinator.hub_device_id, coordinator.config_entry.entry_id),
+        )

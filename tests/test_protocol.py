@@ -1,15 +1,11 @@
 import asyncio
-import pathlib
-import sys
 
 import pytest
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from sim import SimBus, default_motors  # noqa: E402
-
-import sdn  # noqa: E402
-from bus import SdnBus, SdnNack, SdnTimeout  # noqa: E402
-from sdn import Frame, Msg, MoveTo  # noqa: E402
+from custom_components.somfy_sdn.pysomfysdn import protocol as sdn
+from custom_components.somfy_sdn.pysomfysdn.bus import SdnBus, SdnNack, SdnTimeout
+from custom_components.somfy_sdn.pysomfysdn.protocol import Frame, Msg, MoveTo
+from custom_components.somfy_sdn.pysomfysdn.testing import SimBus, default_motors
 
 
 def test_address_order_matches_somfy_guide():

@@ -1,8 +1,6 @@
 """End-to-end tests of the HA integration against simulated motors."""
 
 from datetime import timedelta
-import pathlib
-import sys
 from unittest.mock import patch
 
 import pytest
@@ -14,10 +12,10 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from sim import SimBus, default_motors  # noqa: E402
+from custom_components.somfy_sdn.pysomfysdn.testing import SimBus, default_motors
 
-from custom_components.somfy_sdn.const import DOMAIN  # noqa: E402
+from custom_components.somfy_sdn.const import DOMAIN
+from custom_components.somfy_sdn.helpers import get_device
 
 PORT = "esphome-hass://esphome/01ABC?port_name=Somfy+SDN"
 
@@ -26,8 +24,8 @@ PORT = "esphome-hass://esphome/01ABC?port_name=Somfy+SDN"
 def sim():
     bus = SimBus(default_motors())
     with (
-        patch("custom_components.somfy_sdn.bus.serialx_opener", return_value=bus.open),
-        patch("custom_components.somfy_sdn.bus.T_REQ", 0.002),  # keep the suite fast
+        patch("custom_components.somfy_sdn.pysomfysdn.bus.serialx_opener", return_value=bus.open),
+        patch("custom_components.somfy_sdn.pysomfysdn.bus.T_REQ", 0.002),  # keep the suite fast
     ):
         yield bus
 
@@ -53,15 +51,28 @@ def no_usb_setup():
         yield
 
 
-async def _setup(hass: HomeAssistant) -> MockConfigEntry:
+MOTORS = {"0B.11.01": "Masking Top", "0B.11.02": "Masking Bottom", "0B.11.03": "Masking Left",
+          "0B.11.04": "Masking Right"}
+PRESETS = "1: Full\n2: Scope 2.39\n3: 4:3"
+
+
+def _group(name="Screen Masking", motors=None, presets=PRESETS, mode="unicast") -> dict:
+    return {
+        "data": {"name": name, "motors": list(motors or MOTORS), "presets": presets, "group_mode": mode},
+        "subentry_type": "preset_group",
+        "title": name,
+        "unique_id": None,
+    }
+
+
+async def _setup(hass: HomeAssistant, groups: list[dict] | None = None) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
-        title="Screen Masking",
-        data={
-            "port": PORT,
-            "motors": {"top": "0B.11.01", "bottom": "0B.11.02", "left": "0B.11.03", "right": "0B.11.04"},
-        },
-        options={"presets": "1: Full\n2: Scope 2.39\n3: 4:3", "group_mode": "unicast", "poll_interval": 30},
+        title="Somfy SDN",
+        unique_id="-".join(sorted(MOTORS)),
+        data={"port": PORT, "motors": dict(MOTORS)},
+        options={"poll_interval": 30},
+        subentries_data=[_group()] if groups is None else groups,
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -69,7 +80,15 @@ async def _setup(hass: HomeAssistant) -> MockConfigEntry:
     return entry
 
 
-async def test_config_flow_discovers_and_assigns(hass: HomeAssistant, sim) -> None:
+def _group_id(entry, name="Screen Masking") -> str:
+    return next(s.subentry_id for s in entry.subentries.values() if s.title == name)
+
+
+def _defaults(result) -> dict:
+    return {str(k): k.default() for k in result["data_schema"].schema if callable(getattr(k, "default", None))}
+
+
+async def test_config_flow_discovers_and_names(hass: HomeAssistant, sim) -> None:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "user"
 
@@ -77,27 +96,40 @@ async def test_config_flow_discovers_and_assigns(hass: HomeAssistant, sim) -> No
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"port": PORT})
         assert result["step_id"] == "motors"
         assert result["description_placeholders"]["count"] == "4"
-        # suggested values come from motor labels ("Mask Top" -> top)
-        schema = {str(k): k.description for k in result["data_schema"].schema}
-        assert schema["left"]["suggested_value"] == "0B.11.03"
+        assert _defaults(result)["motors"] == list(MOTORS)  # everything that answered
 
-        bad = await hass.config_entries.flow.async_configure(result["flow_id"], {"top": "zz", "bottom": "0B.11.02"})
-        assert bad["errors"] == {"top": "invalid_address"}
+        bad = await hass.config_entries.flow.async_configure(result["flow_id"], {"motors": ["zz"]})
+        assert bad["errors"] == {"motors": "invalid_address"}
 
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {"top": "0b.11.01", "bottom": "0B.11.02", "left": "0B.11.03", "right": "0B.11.04"},
+            result["flow_id"], {"motors": ["0b.11.01", "0B.11.03", "0B.11.04"]}
+        )
+        assert result["step_id"] == "names"
+        assert _defaults(result) == {"0B.11.01": "Mask Top", "0B.11.03": "Mask Left", "0B.11.04": "Mask Right"}
+
+        bad = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"0B.11.01": "Top", "0B.11.03": "Side", "0B.11.04": "side"}
+        )
+        assert bad["errors"] == {"base": "duplicate_name"}
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"0B.11.01": "Top", "0B.11.03": "Left", "0B.11.04": "Right"}
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"]["motors"]["top"] == "0B.11.01"
-    assert result["data"]["port"] == PORT
+    assert result["title"] == "Somfy SDN"
+    assert result["data"] == {"port": PORT, "motors": {"0B.11.01": "Top", "0B.11.03": "Left", "0B.11.04": "Right"}}
+    assert result["options"] == {"poll_interval": 30}
+    entry = result["result"]
+    assert entry.version == 1
+    (group,) = entry.subentries.values()
+    assert group.subentry_type == "preset_group" and group.title == "All motors"
+    assert group.data["motors"] == ["0B.11.01", "0B.11.03", "0B.11.04"]
 
 
 async def test_config_flow_cannot_connect(hass: HomeAssistant) -> None:
     async def fail():
         raise OSError("nope")
 
-    with patch("custom_components.somfy_sdn.bus.serialx_opener", return_value=fail):
+    with patch("custom_components.somfy_sdn.pysomfysdn.bus.serialx_opener", return_value=fail):
         result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"port": PORT})
     assert result["errors"] == {"base": "cannot_connect"}
@@ -108,7 +140,7 @@ async def test_entities_presets_and_covers(hass: HomeAssistant, sim) -> None:
 
     covers = sorted(s.entity_id for s in hass.states.async_all("cover"))
     assert covers == ["cover.masking_bottom", "cover.masking_left", "cover.masking_right", "cover.masking_top"]
-    select = hass.states.get("select.screen_masking_masking_preset")
+    select = hass.states.get("select.screen_masking_preset")
     assert select.attributes["options"] == ["Full", "Scope 2.39", "4:3"]
     assert select.state == "Full"  # every sim motor starts parked at IP1 (0%)
     assert hass.states.get("cover.masking_top").attributes["current_position"] == 100
@@ -124,7 +156,7 @@ async def test_entities_presets_and_covers(hass: HomeAssistant, sim) -> None:
     sim.step_all(100000)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert hass.states.get("select.screen_masking_masking_preset").state == "Scope 2.39"
+    assert hass.states.get("select.screen_masking_preset").state == "Scope 2.39"
     assert hass.states.get("cover.masking_top").attributes["current_position"] == 80
     assert hass.states.get("cover.masking_left").attributes["current_position"] == 60
 
@@ -135,7 +167,7 @@ async def test_entities_presets_and_covers(hass: HomeAssistant, sim) -> None:
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=4))
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get("cover.masking_left").attributes["current_position"] == 75
-    assert hass.states.get("select.screen_masking_masking_preset").state == "unknown"
+    assert hass.states.get("select.screen_masking_preset").state == "unknown"
 
     await hass.services.async_call(
         DOMAIN, "move_to_ip", {"entity_id": "cover.masking_left", "ip": 3}, blocking=True
@@ -145,7 +177,7 @@ async def test_entities_presets_and_covers(hass: HomeAssistant, sim) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get("cover.masking_left").attributes["current_position"] == 85
 
-    await hass.services.async_call("button", "press", {"entity_id": "button.screen_masking_stop_all"}, blocking=True)
+    await hass.services.async_call("button", "press", {"entity_id": "button.somfy_sdn_stop_all"}, blocking=True)
     assert all(m.received[-3].msg == 0x02 or any(f.msg == 0x02 for f in m.received) for m in sim.motors.values())
 
     # IP not stored in motor -> NACK surfaces as an error
@@ -176,24 +208,28 @@ async def test_reconfigure_rescans_and_reassigns(hass: HomeAssistant, sim) -> No
     assert result["description_placeholders"]["missing"] == ""
     assert sim.reader is reader  # scanned through the running bus, no second connection
 
-    # Swap left/right and drop the bottom edge
+    # Drop the bottom motor and rename the left one
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"top": "0B.11.01", "left": "0B.11.04", "right": "0B.11.03"}
+        result["flow_id"], {"motors": ["0B.11.01", "0B.11.03", "0B.11.04"]}
+    )
+    assert result["step_id"] == "names"
+    assert _defaults(result)["0B.11.03"] == "Masking Left"  # current names, not the motor labels
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"0B.11.01": "Masking Top", "0B.11.03": "Stage Left", "0B.11.04": "Masking Right"}
     )
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert entry.data["motors"] == {"top": "0B.11.01", "left": "0B.11.04", "right": "0B.11.03"}
+    assert entry.data["motors"] == {"0B.11.01": "Masking Top", "0B.11.03": "Stage Left", "0B.11.04": "Masking Right"}
     assert entry.unique_id == "0B.11.01-0B.11.03-0B.11.04"
     assert dict(entry.options) == options
     devices = dr.async_get(hass)
-    assert devices.async_get_device({(DOMAIN, "0B.11.02")}) is None
-    assert devices.async_get_device({(DOMAIN, "0B.11.04")}).name == "Masking Left"
-    assert devices.async_get_device({(DOMAIN, "0B.11.01")}).name == "Masking Top"
-    # Entity IDs follow the edge, not the motor
-    assert hass.states.get("cover.masking_left").attributes["sdn_address"] == "0B.11.04"
-    assert hass.states.get("cover.masking_right").attributes["sdn_address"] == "0B.11.03"
+    assert get_device(devices, "0B.11.02", entry.entry_id) is None
+    assert get_device(devices, "0B.11.03", entry.entry_id).name == "Stage Left"
+    # Renaming keeps the entity ID (it's stored in the entity registry)
+    assert hass.states.get("cover.masking_left").attributes["sdn_address"] == "0B.11.03"
     assert hass.states.get("cover.masking_bottom") is None
+    assert hass.states.get("select.screen_masking_preset").attributes["motors"] == ["0B.11.01", "0B.11.03", "0B.11.04"]
 
 
 async def test_reconfigure_keeps_silent_motor(hass: HomeAssistant, sim) -> None:
@@ -203,8 +239,7 @@ async def test_reconfigure_keeps_silent_motor(hass: HomeAssistant, sim) -> None:
     result = await _start_reconfigure(hass, entry)
     assert result["description_placeholders"]["count"] == "3"
     assert "0B.11.03" in result["description_placeholders"]["missing"]
-    schema = {str(k): k.description for k in result["data_schema"].schema}
-    assert schema["left"]["suggested_value"] == "0B.11.03"  # still assigned
+    assert "0B.11.03" in _defaults(result)["motors"]  # still selected
 
 
 async def test_unavailable_motor(hass: HomeAssistant, sim) -> None:
@@ -217,18 +252,53 @@ async def test_unavailable_motor(hass: HomeAssistant, sim) -> None:
 async def test_options_flow(hass: HomeAssistant, sim) -> None:
     entry = await _setup(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    bad = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {"presets": "nonsense", "group_mode": "broadcast", "poll_interval": 20},
-    )
-    assert bad["errors"] == {"presets": "invalid_presets"}
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {"presets": "1: Open\n2: Scope", "group_mode": "broadcast", "poll_interval": 20},
-    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"poll_interval": 20})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options) == {"poll_interval": 20}
+
+
+async def _group_flow(hass: HomeAssistant, entry, user_input: dict, subentry_id: str | None = None):
+    context = {"source": "user"} if subentry_id is None else {"source": "reconfigure", "subentry_id": subentry_id}
+    result = await hass.config_entries.subentries.async_init((entry.entry_id, "preset_group"), context=context)
+    assert result["type"] is FlowResultType.FORM
+    return await hass.config_entries.subentries.async_configure(result["flow_id"], user_input)
+
+
+async def test_preset_group_subentries(hass: HomeAssistant, sim) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    entry = await _setup(hass)
+    group = {"name": "Sides", "motors": ["0B.11.03", "0B.11.04"], "presets": "1: Open\n2: Narrow",
+             "group_mode": "unicast"}
+
+    bad = await _group_flow(hass, entry, {**group, "name": "screen masking", "presets": "nonsense"})
+    assert bad["errors"] == {"name": "duplicate_group", "presets": "invalid_presets"}
+    bad = await _group_flow(hass, entry, {**group, "group_mode": "broadcast"})
+    assert bad["errors"] == {"group_mode": "broadcast_needs_all_motors"}
+
+    result = await _group_flow(hass, entry, group)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done(wait_background_tasks=True)
-    select = hass.states.get("select.screen_masking_masking_preset")
+    sides = hass.states.get("select.sides_preset")
+    assert sides.attributes["options"] == ["Open", "Narrow"]
+    assert sides.state == "Open"  # both side motors parked at IP1
+
+    # Only the group's motors move
+    sim.tx_log.clear()
+    await hass.services.async_call("select", "select_option", {"entity_id": sides.entity_id, "option": "Narrow"},
+                                   blocking=True)
+    assert sorted(f.dest.hex() for f in sim.tx_log if f.msg == 0x03) == ["0b1103", "0b1104"]
+    await _tick(hass, sim)
+    assert hass.states.get("select.sides_preset").state == "Narrow"
+    assert hass.states.get("select.screen_masking_preset").state == "unknown"  # top/bottom still at IP1
+
+    # Edit the masking group: broadcast is allowed because it holds every motor
+    result = await _group_flow(hass, entry, {"name": "Screen Masking", "motors": list(MOTORS),
+                                             "presets": "1: Open\n2: Scope", "group_mode": "broadcast"},
+                               subentry_id=_group_id(entry))
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    select = hass.states.get("select.screen_masking_preset")
     assert select.attributes["options"] == ["Open", "Scope"]
 
     sim.tx_log.clear()
@@ -236,6 +306,22 @@ async def test_options_flow(hass: HomeAssistant, sim) -> None:
                                    blocking=True)
     moves = [f for f in sim.tx_log if f.msg == 0x03]
     assert len(moves) == 1 and moves[0].dest == b"\xff\xff\xff"
+
+    # Removing a group removes its select and device
+    sid = _group_id(entry, "Sides")
+    assert hass.config_entries.async_remove_subentry(entry, sid)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get("select.sides_preset") is None
+    assert get_device(dr.async_get(hass), sid, entry.entry_id) is None
+
+
+async def test_partial_group_never_broadcasts(hass: HomeAssistant, sim) -> None:
+    # A stored broadcast flag on a partial group (e.g. after a motor was added) falls back to unicast.
+    await _setup(hass, [_group("Pair", ["0B.11.01", "0B.11.02"], mode="broadcast")])
+    sim.tx_log.clear()
+    await hass.services.async_call("select", "select_option", {"entity_id": "select.pair_preset", "option": "4:3"},
+                                   blocking=True)
+    assert sorted(f.dest.hex() for f in sim.tx_log if f.msg == 0x03) == ["0b1101", "0b1102"]
 
 
 async def _tick(hass: HomeAssistant, sim, seconds: float = 2) -> None:
@@ -318,11 +404,11 @@ async def test_set_ips_and_save_preset(hass: HomeAssistant, sim) -> None:
         await hass.services.async_call(DOMAIN, "move_to_pulses", {"entity_id": f"cover.masking_{ent}", "pulses": pulses},
                                        blocking=True)
     await _tick(hass, sim)
-    await hass.services.async_call(DOMAIN, "save_preset", {"entity_id": "select.screen_masking_masking_preset",
+    await hass.services.async_call(DOMAIN, "save_preset", {"entity_id": "select.screen_masking_preset",
                                                            "preset": "4:3"}, blocking=True)
     assert [m.ips[3] for m in sim.motors.values()] == [100, 200, 300, 400]
     await _tick(hass, sim, 4)
-    assert hass.states.get("select.screen_masking_masking_preset").state == "4:3"
+    assert hass.states.get("select.screen_masking_preset").state == "4:3"
 
 
 async def test_limits(hass: HomeAssistant, sim) -> None:
@@ -363,7 +449,7 @@ async def test_limits(hass: HomeAssistant, sim) -> None:
 async def test_motor_settings_entities(hass: HomeAssistant, sim) -> None:
     from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-    from custom_components.somfy_sdn import sdn
+    from custom_components.somfy_sdn.pysomfysdn import protocol as sdn
 
     entry = await _setup(hass)
     top = sdn.parse_address("0B.11.01")
@@ -372,7 +458,7 @@ async def test_motor_settings_entities(hass: HomeAssistant, sim) -> None:
     assert hass.states.get("number.masking_top_rolling_speed").state == "28"
     assert hass.states.get("number.masking_top_slow_speed").state == "16"
     assert hass.states.get("text.masking_top_motor_label").state == "Mask Top"
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "0B.11.01")})
+    device = get_device(dr.async_get(hass), "0B.11.01", entry.entry_id)
     assert device.serial_number == "000123SM2547"
     assert device.sw_version == "123456 A03 (profile 0), stack 10000 B01 (profile 0)"
     direction = er.async_get(hass).async_get("select.masking_top_motor_direction")
