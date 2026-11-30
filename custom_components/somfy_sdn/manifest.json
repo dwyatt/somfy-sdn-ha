@@ -5,10 +5,10 @@
   "codeowners": [],
   "config_flow": true,
   "dependencies": ["usb"],
-  "documentation": "https://github.com/your-github/somfy-sdn-masking",
+  "documentation": "https://github.com/dwyatt/somfy-sdn-masking",
   "integration_type": "hub",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/your-github/somfy-sdn-masking/issues",
+  "issue_tracker": "https://github.com/dwyatt/somfy-sdn-masking/issues",
   "loggers": ["custom_components.somfy_sdn"],
   "requirements": ["serialx>=1.2.0"],
   "version": "0.3.0b1"
