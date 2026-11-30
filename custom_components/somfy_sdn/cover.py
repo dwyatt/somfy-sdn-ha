@@ -169,3 +169,4 @@ class SdnCover(SdnMotorEntity, CoverEntity):
 
     async def async_read_settings(self) -> None:
         await self.coordinator.async_read_settings([self.motor])
+        await self.coordinator.async_read_config([self.motor])

@@ -1,4 +1,4 @@
-"""Per-motor encoder (pulse) position and jog step size."""
+"""Per-motor encoder (pulse) position, jog step size, and rolling/slow speed."""
 
 from __future__ import annotations
 
@@ -18,7 +18,12 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     entities = []
     for motor in coordinator.motors:
-        entities += [SdnPulsePosition(coordinator, motor), SdnJogStep(coordinator, motor)]
+        entities += [
+            SdnPulsePosition(coordinator, motor),
+            SdnJogStep(coordinator, motor),
+            SdnSpeed(coordinator, motor, "rolling_speed"),
+            SdnSpeed(coordinator, motor, "slow_speed"),
+        ]
     async_add_entities(entities)
 
 
@@ -79,3 +84,35 @@ class SdnJogStep(SdnMotorEntity, RestoreNumber):
     async def async_set_native_value(self, value: float) -> None:
         self.coordinator.jog_steps[self.motor.address] = int(value)
         self.async_write_ha_state()
+
+
+class SdnSpeed(SdnMotorEntity, NumberEntity):
+    """Rolling speed (both directions on a Sonesse 30) or slow speed, stored in the motor.
+
+    The range is left wide; the motor refuses values it doesn't support (NACK "data out of range").
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = 1
+    _attr_native_max_value = 255
+    _attr_native_step = 1
+
+    def __init__(self, coordinator, motor, key: str) -> None:
+        super().__init__(coordinator, motor)
+        self.key = key
+        self._attr_translation_key = key
+        self._attr_unique_id = f"{motor.address}_{key}"
+
+    @property
+    def native_value(self) -> float | None:
+        speeds = self.coordinator.speeds.get(self.motor.address)
+        if speeds is None:
+            return None
+        return speeds.up if self.key == "rolling_speed" else speeds.slow
+
+    async def async_set_native_value(self, value: float) -> None:
+        if self.key == "rolling_speed":
+            await self.coordinator.async_set_speed(self.motor.address, speed=int(value))
+        else:
+            await self.coordinator.async_set_speed(self.motor.address, slow=int(value))

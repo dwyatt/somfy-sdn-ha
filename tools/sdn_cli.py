@@ -38,7 +38,23 @@ Positions are encoder pulses counted from the up limit (0), increasing downward.
     set-limit ADDR down --pulses C   set the down limit C pulses below the up limit
     delete-limits ADDR --yes         clear BOTH limits (and IPs); the motor must be re-limited
 
-  shell ADDR                         interactive session on one motor: type the commands above
+  Motor settings
+    info ADDR                        firmware (app/stack) version and serial number
+    wink ADDR                        short jog so you can see which motor it is
+    set-label ADDR TEXT              store a label (up to 16 ASCII characters)
+    speed ADDR [--speed N] [--slow S]
+                                     show or change the rolling speed (both directions) and slow speed
+    direction ADDR [standard|reversed --yes]
+                                     show or set the motor direction (swaps limits, mirrors IPs)
+
+  Groups (experimental: not yet confirmed on Sonesse 30 hardware)
+    groups ADDR                      group addresses in slots 1-16
+    set-group ADDR SLOT 01.01.xx|none
+                                     put the motor in a group (or clear the slot)
+    group-ip GROUP N                 send "go to IP N" to every motor in a group (no ACK; not in shell)
+    group-stop GROUP                 stop every motor in a group (no ACK; not in shell)
+
+  shell ADDR                        interactive session on one motor: type the commands above
                                      without the address, e.g. "jog down 20", "status", "q"
 
     python3 tools/sdn_cli.py "$URL" discover
@@ -67,6 +83,7 @@ from sdn import IpFunction, Limit, LimitFunction, MoveOf, MoveTo, Msg  # noqa: E
 NEEDS_ADDRESS = {
     "status", "limits", "ips", "label", "up", "down", "stop", "percent", "pulses", "jog", "ip",
     "next-ip", "set-ip", "delete-ip", "limit-jog", "set-limit", "delete-limits", "shell",
+    "info", "wink", "set-label", "speed", "direction", "groups", "set-group",
 }  # fmt: skip
 
 
@@ -119,8 +136,24 @@ def add_commands(sub, *, with_address: bool) -> None:
     how.add_argument("--current", action="store_true")
     how.add_argument("--pulses", type=int)
     cmd("delete-limits").add_argument("--yes", action="store_true", help="confirm")
+    for name in ("info", "wink", "groups"):
+        cmd(name)
+    cmd("set-label").add_argument("text")
+    sp = cmd("speed")
+    sp.add_argument("--speed", type=int, help="rolling speed, both directions")
+    sp.add_argument("--slow", type=int)
+    sp = cmd("direction")
+    sp.add_argument("value", nargs="?", choices=["standard", "reversed"])
+    sp.add_argument("--yes", action="store_true", help="confirm")
+    sp = cmd("set-group")
+    sp.add_argument("slot", type=int)
+    sp.add_argument("group", help="01.01.xx or 'none'")
     if with_address:
         cmd("shell")
+        sp = cmd("group-ip")
+        sp.add_argument("group")
+        sp.add_argument("value", type=int)
+        cmd("group-stop").add_argument("group")
 
 
 async def show_status(bus: SdnBus, addr: bytes) -> None:
@@ -132,6 +165,21 @@ async def show_status(bus: SdnBus, addr: bytes) -> None:
         f"{sdn.format_address(addr)}  {state:<8} dir={direction:<7} last cause={st.cause_text:<17}"
         f" position={pos.percent:>3}%  pulses={pos.pulses:<5} at IP={pos.ip or '-'}"
     )
+
+
+async def show_ips(bus: SdnBus, addr: bytes) -> None:
+    for idx in range(1, 17):
+        try:
+            frame = await bus.request(addr, Msg.GET_MOTOR_IP, Msg.POST_MOTOR_IP, bytes([idx]))
+            ip = sdn.parse_motor_ip(frame.data)
+        except SdnError as err:
+            print(f"IP{idx:<2}  error: {err}")
+            continue
+        if ip.is_set:
+            pulses = "" if ip.pulses is None else f"  {ip.pulses} pulses"
+            print(f"IP{idx:<2}  {ip.percent:>3}%{pulses}")
+        else:
+            print(f"IP{idx:<2}  not set")
 
 
 async def wait_stopped(bus: SdnBus, addr: bytes, timeout: float = 60.0) -> None:
@@ -209,18 +257,7 @@ async def execute(bus: SdnBus, args: argparse.Namespace, addr: bytes | None, *, 
             down = "not set" if lim.down == 0xFFFF else f"{lim.down} pulses"
             print(f"up limit {lim.up} pulses, down limit {down}")
         case "ips":
-            for idx in range(1, 17):
-                try:
-                    frame = await bus.request(addr, Msg.GET_MOTOR_IP, Msg.POST_MOTOR_IP, bytes([idx]))
-                    ip = sdn.parse_motor_ip(frame.data)
-                except SdnError as err:
-                    print(f"IP{idx:<2}  error: {err}")
-                    continue
-                if ip.is_set:
-                    pulses = "" if ip.pulses is None else f"  {ip.pulses} pulses"
-                    print(f"IP{idx:<2}  {ip.percent:>3}%{pulses}")
-                else:
-                    print(f"IP{idx:<2}  not set")
+            await show_ips(bus, addr)
         case "label":
             print(sdn.parse_label((await bus.request(addr, Msg.GET_NODE_LABEL, Msg.POST_NODE_LABEL)).data))
         case "up" | "down":
@@ -264,7 +301,7 @@ async def execute(bus: SdnBus, args: argparse.Namespace, addr: bytes | None, *, 
         case "limit-jog":
             if args.value < sdn.MIN_JOG_PULSES:
                 raise SdnError(f"The motor's minimum limit jog is {sdn.MIN_JOG_PULSES} pulses")
-            target =Limit.DOWN if args.direction == "down" else Limit.UP
+            target = Limit.DOWN if args.direction == "down" else Limit.UP
             await command(Msg.SET_MOTOR_LIMITS, sdn.set_limits_data(LimitFunction.JOG_PULSES, target, args.value))
         case "set-limit":
             target = Limit.DOWN if args.limit == "down" else Limit.UP
@@ -279,6 +316,78 @@ async def execute(bus: SdnBus, args: argparse.Namespace, addr: bytes | None, *, 
             if not args.yes:
                 raise SdnError("This clears both limits and all IPs. Re-run with --yes to confirm.")
             await command(Msg.SET_MOTOR_LIMITS, sdn.set_limits_data(LimitFunction.DELETE, Limit.DOWN), moves=False)
+        case "info":
+            reads = (
+                ("app version", Msg.GET_NODE_APP_VERSION, Msg.POST_NODE_APP_VERSION, sdn.parse_version),
+                ("stack version", Msg.GET_NODE_STACK_VERSION, Msg.POST_NODE_STACK_VERSION, sdn.parse_version),
+                ("serial number", Msg.GET_NODE_SERIAL_NUMBER, Msg.POST_NODE_SERIAL_NUMBER, sdn.parse_serial),
+            )
+            for name, get, post, parse in reads:
+                try:
+                    print(f"{name:<14} {parse((await bus.request(addr, get, post)).data)}")
+                except (SdnError, ValueError) as err:
+                    print(f"{name:<14} error: {err}")
+        case "wink":
+            await command(Msg.CTRL_WINK, b"", moves=False)
+        case "set-label":
+            await command(Msg.SET_NODE_LABEL, sdn.label_data(args.text), moves=False)
+            print(sdn.parse_label((await bus.request(addr, Msg.GET_NODE_LABEL, Msg.POST_NODE_LABEL)).data))
+        case "speed":
+            async def read_speed() -> sdn.RollingSpeed:
+                frame = await bus.request(addr, Msg.GET_MOTOR_ROLLING_SPEED, Msg.POST_MOTOR_ROLLING_SPEED)
+                return sdn.parse_rolling_speed(frame.data)
+
+            current = await read_speed()
+            if args.speed is not None or args.slow is not None:
+                # The Sonesse 30 uses the "up" byte for both directions and ignores "down", so send the
+                # same value in both. Unspecified speeds keep their current value.
+                speed = current.up if args.speed is None else args.speed
+                slow = current.slow if args.slow is None else args.slow
+                await command(Msg.SET_MOTOR_ROLLING_SPEED, sdn.rolling_speed_data(speed, speed, slow), moves=False)
+                current = await read_speed()
+            down = "" if current.down == current.up else f" (down reads {current.down})"
+            print(f"speed {current.up}{down}  slow {current.slow}")
+        case "direction":
+            if args.value is not None:
+                if not args.yes:
+                    raise SdnError(
+                        "Changing the direction swaps the up/down limits and mirrors every IP"
+                        " (new = down - old). Re-run with --yes to confirm."
+                    )
+                value = sdn.MotorDirection.REVERSED if args.value == "reversed" else sdn.MotorDirection.STANDARD
+                await command(Msg.SET_MOTOR_DIRECTION, bytes((value,)), moves=False)
+            direction = sdn.parse_motor_direction(
+                (await bus.request(addr, Msg.GET_MOTOR_DIRECTION, Msg.POST_MOTOR_DIRECTION)).data
+            )
+            print(f"direction {direction.name.lower() if isinstance(direction, sdn.MotorDirection) else hex(direction)}")
+            if args.value is not None:
+                lim = sdn.parse_limits((await bus.request(addr, Msg.GET_MOTOR_LIMITS, Msg.POST_MOTOR_LIMITS)).data)
+                down = "not set" if lim.down == 0xFFFF else f"{lim.down} pulses"
+                print(f"up limit {lim.up} pulses, down limit {down}")
+                await show_ips(bus, addr)
+        case "groups":
+            for slot in range(1, sdn.GROUP_SLOTS + 1):
+                try:
+                    frame = await bus.request(
+                        addr, Msg.GET_GROUP_ADDR, Msg.POST_GROUP_ADDR, sdn.get_group_addr_data(slot)
+                    )
+                    _, group = sdn.parse_group_addr(frame.data)
+                except SdnError as err:
+                    print(f"slot {slot:<2}  error: {err}")
+                    continue
+                print(f"slot {slot:<2}  {sdn.format_address(group) if group else '-'}")
+        case "set-group":
+            group = None if args.group.lower() == "none" else sdn.parse_address(args.group)
+            await command(Msg.SET_GROUP_ADDR, sdn.group_addr_data(args.slot, group), moves=False)
+        case "group-ip" | "group-stop":
+            group = sdn.parse_address(args.group)
+            if not sdn.is_group_address(group):
+                raise SdnError("Group addresses have the form 01.01.xx")
+            if args.cmd == "group-ip":
+                await bus.send(group, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, args.value))
+            else:
+                await bus.send(group, Msg.CTRL_STOP, sdn.STOP_DATA)
+            print("sent (multicast: no ACK)")
 
 
 async def read_line(prompt: str) -> str:

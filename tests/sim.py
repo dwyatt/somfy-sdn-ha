@@ -27,6 +27,10 @@ class SimMotor:
     direction: int = sdn.Direction.UNKNOWN
     received: list[Frame] = field(default_factory=list)
     ips: dict[int, int] = field(default_factory=dict)  # 1-based index -> pulses
+    speed: tuple[int, int, int] = (28, 28, 16)  # up, down, slow
+    motor_direction: int = sdn.MotorDirection.STANDARD
+    groups: dict[int, bytes] = field(default_factory=dict)  # 1-based slot -> group address (printed order)
+    winks: int = 0
 
     def __post_init__(self) -> None:
         for idx, pct in self.ips_pct.items():
@@ -70,6 +74,53 @@ class SimMotor:
             return [reply(Msg.POST_NODE_ADDR)]
         if f.msg == Msg.GET_NODE_LABEL:
             return [reply(Msg.POST_NODE_LABEL, self.label.ljust(16).encode())]
+        if f.msg == Msg.SET_NODE_LABEL:
+            if len(d) != sdn.LABEL_LEN:
+                return nack(0x11)
+            self.label = d.decode("ascii").rstrip()
+            return ack
+        if f.msg == Msg.CTRL_WINK:
+            self.winks += 1
+            return ack
+        if f.msg == Msg.GET_NODE_APP_VERSION:
+            return [reply(Msg.POST_NODE_APP_VERSION, bytes([0x40, 0xE2, 0x01, ord("A"), 3, 0]))]
+        if f.msg == Msg.GET_NODE_STACK_VERSION:
+            return [reply(Msg.POST_NODE_STACK_VERSION, bytes([0x10, 0x27, 0x00, ord("B"), 1, 0]))]
+        if f.msg == Msg.GET_NODE_SERIAL_NUMBER:
+            return [reply(Msg.POST_NODE_SERIAL_NUMBER, b"000123SM2547")]
+        if f.msg == Msg.GET_MOTOR_ROLLING_SPEED:
+            return [reply(Msg.POST_MOTOR_ROLLING_SPEED, bytes(self.speed) + b"\x00\x00\x00")]
+        if f.msg == Msg.SET_MOTOR_ROLLING_SPEED:
+            if len(d) != 3:
+                return nack(0x11)
+            self.speed = (d[0], d[0], d[2])  # like the Sonesse 30: "up" sets both, "down" is ignored
+            return ack
+        if f.msg == Msg.GET_MOTOR_DIRECTION:
+            return [reply(Msg.POST_MOTOR_DIRECTION, bytes([self.motor_direction]))]
+        if f.msg == Msg.SET_MOTOR_DIRECTION:
+            if len(d) != 1 or d[0] > 1:
+                return nack(0x01)
+            if d[0] != self.motor_direction and self.down is not None:
+                # Like the Sonesse 30: the limits swap ends and every position is mirrored across the travel.
+                self.pos = self.down - self.pos
+                self.ips = {i: self.down - p for i, p in self.ips.items()}
+                self.target = None
+            self.motor_direction = d[0]
+            return ack
+        if f.msg == Msg.GET_GROUP_ADDR:
+            if len(d) != 1 or d[0] >= sdn.GROUP_SLOTS:
+                return nack(0x01)
+            group = self.groups.get(d[0] + 1, b"\x00\x00\x00")
+            return [reply(Msg.POST_GROUP_ADDR, bytes([d[0]]) + group[::-1])]
+        if f.msg == Msg.SET_GROUP_ADDR:
+            if len(d) != 4 or d[0] >= sdn.GROUP_SLOTS:
+                return nack(0x01)
+            group = bytes(d[1:4][::-1])
+            if group == b"\x00\x00\x00":
+                self.groups.pop(d[0] + 1, None)
+            else:
+                self.groups[d[0] + 1] = group
+            return ack
         if f.msg == Msg.GET_MOTOR_POSITION:
             p = self.pos & 0xFFFF
             return [reply(Msg.POST_MOTOR_POSITION, bytes([p & 0xFF, p >> 8, self.percent, 0, self.current_ip()]))]
@@ -196,7 +247,12 @@ class SimBus:
             if self.drop_next:
                 self.drop_next -= 1
                 continue
-            targets = list(self.motors.values()) if f.dest == BROADCAST else [self.motors.get(f.dest)]
+            if f.dest == BROADCAST:
+                targets = list(self.motors.values())
+            elif sdn.is_group_address(f.dest):
+                targets = [m for m in self.motors.values() if f.dest in m.groups.values()]
+            else:
+                targets = [self.motors.get(f.dest)]
             for i, m in enumerate(t for t in targets if t):
                 replies = m.handle(f)
                 if replies:

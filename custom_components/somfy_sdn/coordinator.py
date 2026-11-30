@@ -10,6 +10,7 @@ import time
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -89,6 +90,9 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         # Settings read from the motors (refreshed at startup and after every change)
         self.limits: dict[str, Limits | None] = {}
         self.ip_table: dict[str, dict[int, IntermediatePosition]] = {}
+        self.speeds: dict[str, sdn.RollingSpeed] = {}
+        self.directions: dict[str, sdn.MotorDirection | int] = {}
+        self.labels: dict[str, str] = {}
         # Per-motor jog step in pulses (owned by the "Jog step" number entities)
         self.jog_steps: dict[str, int] = {}
 
@@ -296,7 +300,93 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             [self.motor(address)], Msg.SET_MOTOR_LIMITS, sdn.set_limits_data(LimitFunction.JOG_PULSES, target, abs(pulses))
         )
 
+    # ---- motor settings (confirmed on Sonesse 30 RS485)
+
+    async def async_wink(self, address: str) -> None:
+        await self._command([self.motor(address)], Msg.CTRL_WINK, b"", boost=False)
+
+    async def async_set_speed(self, address: str, speed: int | None = None, slow: int | None = None) -> None:
+        """Rolling speed (both directions: the motor ignores the separate "down" byte) and slow speed."""
+        motor = self.motor(address)
+        current = self.speeds.get(address)
+        if current is None:
+            await self.async_read_config([motor])
+            current = self.speeds.get(address)
+            if current is None:
+                raise HomeAssistantError(f"Could not read the current speeds of {motor.role}")
+        speed = current.up if speed is None else speed
+        slow = current.slow if slow is None else slow
+        try:
+            data = sdn.rolling_speed_data(speed, speed, slow)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        try:
+            await self._command([motor], Msg.SET_MOTOR_ROLLING_SPEED, data, boost=False)
+        finally:
+            await self.async_read_config([motor])
+
+    async def async_set_direction(self, address: str, direction: sdn.MotorDirection) -> None:
+        """Reversing swaps the limits and mirrors every IP (new = down - old), so re-read those too."""
+        motor = self.motor(address)
+        try:
+            await self._command([motor], Msg.SET_MOTOR_DIRECTION, bytes((direction,)), boost=False)
+        finally:
+            await self.async_read_settings([motor])
+            await self.async_read_config([motor])
+
+    async def async_set_label(self, address: str, text: str) -> None:
+        motor = self.motor(address)
+        try:
+            data = sdn.label_data(text)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        try:
+            await self._command([motor], Msg.SET_NODE_LABEL, data, boost=False)
+        finally:
+            await self.async_read_config([motor])
+
     # ---- settings readout
+
+    async def async_read_all(self) -> None:
+        """Startup readout: limits and IPs, motor settings, then firmware/serial for the device page."""
+        await self.async_read_settings()
+        await self.async_read_config()
+        await self.async_read_device_info()
+
+    async def async_read_config(self, motors: list[Motor] | None = None) -> None:
+        """Read rolling/slow speed, direction and label from the motors."""
+        for motor in motors or self.motors:
+            reads = (
+                (Msg.GET_MOTOR_ROLLING_SPEED, Msg.POST_MOTOR_ROLLING_SPEED, sdn.parse_rolling_speed, self.speeds),
+                (Msg.GET_MOTOR_DIRECTION, Msg.POST_MOTOR_DIRECTION, sdn.parse_motor_direction, self.directions),
+                (Msg.GET_NODE_LABEL, Msg.POST_NODE_LABEL, sdn.parse_label, self.labels),
+            )
+            for get, post, parse, cache in reads:
+                try:
+                    cache[motor.address] = parse((await self.bus.request(motor.addr, get, post)).data)
+                except (SdnError, ValueError) as err:
+                    _LOGGER.debug("Could not read %s of %s: %s", get.name, motor.address, err)
+        self.async_update_listeners()
+
+    async def async_read_device_info(self) -> None:
+        """Put each motor's firmware version and serial number on its device page."""
+        registry = dr.async_get(self.hass)
+        for motor in self.motors:
+            try:
+                app = sdn.parse_version(
+                    (await self.bus.request(motor.addr, Msg.GET_NODE_APP_VERSION, Msg.POST_NODE_APP_VERSION)).data
+                )
+                stack = sdn.parse_version(
+                    (await self.bus.request(motor.addr, Msg.GET_NODE_STACK_VERSION, Msg.POST_NODE_STACK_VERSION)).data
+                )
+                serial = sdn.parse_serial(
+                    (await self.bus.request(motor.addr, Msg.GET_NODE_SERIAL_NUMBER, Msg.POST_NODE_SERIAL_NUMBER)).data
+                )
+            except (SdnError, ValueError) as err:
+                _LOGGER.debug("Could not read firmware/serial of %s: %s", motor.address, err)
+                continue
+            if device := registry.async_get_device(identifiers={(DOMAIN, motor.address)}):
+                registry.async_update_device(device.id, sw_version=f"{app}, stack {stack}", serial_number=serial or None)
 
     async def async_read_settings(self, motors: list[Motor] | None = None, ips: list[int] | None = None) -> None:
         """Read limits and stored IPs (all 16 unless ``ips`` is given) from the motors."""

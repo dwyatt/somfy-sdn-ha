@@ -12,7 +12,7 @@ from .bus import SdnBus, SdnError
 from .const import CONF_PORT, DOMAIN
 from .coordinator import SdnCoordinator
 
-PLATFORMS = [Platform.BUTTON, Platform.COVER, Platform.NUMBER, Platform.SELECT]
+PLATFORMS = [Platform.BUTTON, Platform.COVER, Platform.NUMBER, Platform.SELECT, Platform.TEXT]
 
 type SdnConfigEntry = ConfigEntry[SdnCoordinator]
 
@@ -45,8 +45,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SdnConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # Limits and stored IPs: ~17 queries per motor, so read them in the background
-    entry.async_create_background_task(hass, coordinator.async_read_settings(), "somfy_sdn_read_settings")
+    # Limits, stored IPs, motor settings and firmware info: ~23 queries per motor, so read them in the background
+    entry.async_create_background_task(hass, coordinator.async_read_all(), "somfy_sdn_read_settings")
     return True
 
 

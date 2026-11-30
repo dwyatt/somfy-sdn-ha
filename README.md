@@ -148,6 +148,29 @@ sdn> q
 
 `delete-limits ADDR --yes` clears both limits and every IP (CLI only).
 
+### Motor settings
+
+`info`, `wink`, `set-label`, `speed` and `direction` have been confirmed on Sonesse 30 motors. The group commands are still **experimental**: they use SDN messages from the [`ccutrer/somfy_sdn`](https://github.com/ccutrer/somfy_sdn) library that haven't been tried on Sonesse 30 hardware yet. If a motor answers `NACK: unknown message`, it doesn't support that command.
+
+```bash
+python3 tools/sdn_cli.py "$URL" info 0B.11.01               # firmware versions and serial number
+python3 tools/sdn_cli.py "$URL" wink 0B.11.01               # short jog to identify the motor
+python3 tools/sdn_cli.py "$URL" set-label 0B.11.01 "Top"    # up to 16 ASCII characters
+python3 tools/sdn_cli.py "$URL" speed 0B.11.01              # show rolling and slow speed
+python3 tools/sdn_cli.py "$URL" speed 0B.11.01 --speed 20   # rolling speed, both directions
+python3 tools/sdn_cli.py "$URL" speed 0B.11.01 --slow 10    # change only the speeds given
+python3 tools/sdn_cli.py "$URL" direction 0B.11.01          # standard or reversed
+python3 tools/sdn_cli.py "$URL" groups 0B.11.01             # group addresses in slots 1-16
+python3 tools/sdn_cli.py "$URL" set-group 0B.11.01 1 01.01.20   # or "none" to clear the slot
+python3 tools/sdn_cli.py "$URL" group-ip 01.01.20 2         # every motor in the group to IP2
+python3 tools/sdn_cli.py "$URL" group-stop 01.01.20
+```
+
+- Groups (experimental): group addresses have the form `01.01.xx`. Once all four masking motors share a group, `group-ip` starts them together, like *Broadcast* mode, but only those motors respond. A group command gets no acknowledgement, so check positions with `status` afterwards.
+- The Sonesse 30 has one rolling speed for both directions, plus a separate slow speed. The protocol has separate up and down speed fields, but the motor uses the up value for both directions and ignores the down value.
+- `direction ... reversed --yes` changes which way the motor turns. It keeps the speeds, limits and IPs, but swaps the up and down limits and mirrors each IP across the travel. For example, with limits 0/1000, an IP at 750 pulses becomes 250. The CLI asks for `--yes` and prints the limits and IPs afterwards.
+- All of these except `group-ip` and `group-stop` also work in the `shell`.
+
 ## 4. Install the integration
 
 Copy `custom_components/somfy_sdn` into `/config/custom_components/`, or add this repository to the Marketplace (HACS) as a custom repository. Then restart Home Assistant.
@@ -233,6 +256,17 @@ Be careful with limits:
 - `limit_jog` ignores the limits, so use small steps and watch the shade. Running a shade into its end stops or off the fabric can damage it.
 - Somfy documents setting a limit at the current position and setting the down limit as a pulse count. It doesn't say whether the motor clips existing IPs that end up outside a new limit, so re-check IPs after shrinking a limit.
 
+### Motor settings in Home Assistant
+
+Each masking motor's device page has these under **Configuration**:
+
+- **Identify**: the motor gives a short jog so you can see which shade it is.
+- **Rolling speed** and **Slow speed**: stored in the motor. On the Sonesse 30, one rolling speed covers both directions. The controls accept 1–255; the motor refuses values it doesn't support, and Home Assistant shows that as an error.
+- **Motor label**: up to 16 ASCII characters. Discovery shows it, and setup uses it to pre-fill the edges.
+- **Motor direction**: disabled by default. Enable the entity only if a motor was installed the wrong way round. Reversing keeps the speeds, limits and IPs, but swaps the up and down limits and mirrors each IP across the travel (with limits 0/1000, an IP at 750 pulses becomes 250). Presets stay at the same physical positions; only their pulse values change.
+
+The device page also shows each motor's firmware version and serial number, read from the motor at startup. The motor's SDN address is in the cover's `sdn_address` attribute.
+
 ## Example automation
 
 ```yaml
@@ -295,7 +329,20 @@ Implemented in `custom_components/somfy_sdn/sdn.py` (no Home Assistant dependenc
   | `GET/POST_NODE_LABEL` | 0x45/0x65 | 16 chars |
   | `ACK` / `NACK` | 0x7F / 0x6F | NACK: error code |
 
-Sources: Somfy *SDN Integration Guide* (DOC155888), the *Sonesse 30 RS485 Installation Instructions* (ref. 5057808: SET_MOTOR_LIMITS / SET_MOTOR_IP / CTRL_MOVEOF function tables, up limit = 0 pulses, 100 ms message spacing), and the open-source [`ccutrer/somfy_sdn`](https://github.com/ccutrer/somfy_sdn) library.
+  Motor settings, taken from `ccutrer/somfy_sdn` and confirmed on Sonesse 30 motors except the group messages, which are still experimental and used only by the CLI:
+
+  | Message | ID | Payload |
+  |---|---|---|
+  | `CTRL_WINK` | 0x05 | – |
+  | `SET/GET/POST_MOTOR_ROLLING_SPEED` | 0x13/0x23/0x33 | up, down, slow (1 byte each; POST adds 3 unused bytes). Sonesse 30: up sets both directions, down is ignored |
+  | `SET/GET/POST_MOTOR_DIRECTION` | 0x12/0x22/0x32 | 00 standard, 01 reversed. Sonesse 30: reversing swaps the limits and mirrors IPs (new = down − old) |
+  | `SET_NODE_LABEL` | 0x55 | 16 chars, space-padded |
+  | `SET/GET/POST_GROUP_ADDR` | 0x51/0x41/0x61 | slot (0–15 on the wire), group address `01.01.xx` LSB first (00.00.00 = empty) |
+  | `GET/POST_NODE_APP_VERSION` | 0x74/0x75 | reference u24, index letter, index number, profile |
+  | `GET/POST_NODE_STACK_VERSION` | 0x70/0x71 | same as app version |
+  | `GET/POST_NODE_SERIAL_NUMBER` | 0x4C/0x6C | ASCII |
+
+Sources: Somfy *SDN Integration Guide* (DOC155888), the *Sonesse 30 RS485 Installation Instructions* (ref. 5057808: SET_MOTOR_LIMITS / SET_MOTOR_IP / CTRL_MOVEOF function tables, up limit = 0 pulses, 100 ms message spacing), and the open-source [`ccutrer/somfy_sdn`](https://github.com/ccutrer/somfy_sdn) library (its `lib/sdn/message/*.rb` files are the only source for the motor-settings messages).
 
 ## Development
 

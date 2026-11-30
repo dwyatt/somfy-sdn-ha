@@ -47,16 +47,32 @@ class Msg(IntEnum):
     GET_MOTOR_STATUS = 0x0E
     POST_MOTOR_STATUS = 0x0F
     SET_MOTOR_LIMITS = 0x11
+    SET_MOTOR_DIRECTION = 0x12
+    SET_MOTOR_ROLLING_SPEED = 0x13
     SET_MOTOR_IP = 0x15
     GET_MOTOR_LIMITS = 0x21
-    POST_MOTOR_LIMITS = 0x31
+    GET_MOTOR_DIRECTION = 0x22
+    GET_MOTOR_ROLLING_SPEED = 0x23
     GET_MOTOR_IP = 0x25
+    POST_MOTOR_LIMITS = 0x31
+    POST_MOTOR_DIRECTION = 0x32
+    POST_MOTOR_ROLLING_SPEED = 0x33
     POST_MOTOR_IP = 0x35
     GET_NODE_ADDR = 0x40
+    GET_GROUP_ADDR = 0x41
     GET_NODE_LABEL = 0x45
+    GET_NODE_SERIAL_NUMBER = 0x4C
+    SET_GROUP_ADDR = 0x51
+    SET_NODE_LABEL = 0x55
     POST_NODE_ADDR = 0x60
+    POST_GROUP_ADDR = 0x61
     POST_NODE_LABEL = 0x65
+    POST_NODE_SERIAL_NUMBER = 0x6C
     NACK = 0x6F
+    GET_NODE_STACK_VERSION = 0x70
+    POST_NODE_STACK_VERSION = 0x71
+    GET_NODE_APP_VERSION = 0x74
+    POST_NODE_APP_VERSION = 0x75
     ACK = 0x7F
 
 
@@ -116,9 +132,18 @@ class MotorStatus(IntEnum):
 
 
 class Direction(IntEnum):
+    """Travel direction reported in POST_MOTOR_STATUS."""
+
     DOWN = 0x00
     UP = 0x01
     UNKNOWN = 0xFF
+
+
+class MotorDirection(IntEnum):
+    """SET/POST_MOTOR_DIRECTION: which way the motor turns for "down" (not the travel direction)."""
+
+    STANDARD = 0x00
+    REVERSED = 0x01
 
 
 NACK_CODES = {
@@ -156,6 +181,11 @@ def parse_address(text: str) -> bytes:
 
 def format_address(addr: bytes) -> str:
     return ".".join(f"{b:02X}" for b in addr)
+
+
+def is_group_address(addr: bytes) -> bool:
+    """SDN group addresses have the form 01.01.xx."""
+    return len(addr) == 3 and addr[0] == 0x01 and addr[1] == 0x01
 
 
 def _invert(data: bytes | bytearray) -> bytes:
@@ -389,3 +419,110 @@ def parse_motor_ip(data: bytes) -> IntermediatePosition:
 
 def parse_label(data: bytes) -> str:
     return data.decode("ascii", errors="replace").strip(" \x00")
+
+
+# ------------------------------------------------- motor settings (from ccutrer/somfy_sdn; experimental)
+
+LABEL_LEN = 16
+GROUP_SLOTS = 16
+_EMPTY_GROUPS = (b"\x00\x00\x00", b"\x01\x01\xff")
+
+
+def label_data(text: str) -> bytes:
+    """SET_NODE_LABEL payload: 16 ASCII bytes, space-padded."""
+    try:
+        raw = text.encode("ascii")
+    except UnicodeEncodeError as err:
+        raise ValueError("Label must be plain ASCII") from err
+    if len(raw) > LABEL_LEN:
+        raise ValueError(f"Label is at most {LABEL_LEN} characters")
+    return raw.ljust(LABEL_LEN, b" ")
+
+
+@dataclass(frozen=True, slots=True)
+class RollingSpeed:
+    up: int
+    down: int
+    slow: int
+
+
+def rolling_speed_data(up: int, down: int, slow: int) -> bytes:
+    """SET_MOTOR_ROLLING_SPEED payload: up, down, slow speed, one byte each.
+
+    Observed on Sonesse 30 RS485: the "up" byte sets the speed for both directions (POST reports it
+    as up and down) and the "down" byte is ignored. The slow speed is separate.
+    """
+    for value in (up, down, slow):
+        if not 0 <= value <= 0xFF:
+            raise ValueError("Speeds must be 0-255")
+    return bytes((up, down, slow))
+
+
+def parse_rolling_speed(data: bytes) -> RollingSpeed:
+    if len(data) < 3:
+        raise ValueError("POST_MOTOR_ROLLING_SPEED too short")
+    return RollingSpeed(up=data[0], down=data[1], slow=data[2])
+
+
+def parse_motor_direction(data: bytes) -> MotorDirection | int:
+    if len(data) < 1:
+        raise ValueError("POST_MOTOR_DIRECTION too short")
+    try:
+        return MotorDirection(data[0])
+    except ValueError:
+        return data[0]
+
+
+def _check_slot(slot: int) -> None:
+    if not 1 <= slot <= GROUP_SLOTS:
+        raise ValueError(f"Group slot must be 1-{GROUP_SLOTS}")
+
+
+def get_group_addr_data(slot: int) -> bytes:
+    """GET_GROUP_ADDR payload: slot 1-16, sent 0-based."""
+    _check_slot(slot)
+    return bytes((slot - 1,))
+
+
+def group_addr_data(slot: int, group: bytes | None) -> bytes:
+    """SET_GROUP_ADDR payload: slot (0-based), address LSB first. None clears the slot."""
+    _check_slot(slot)
+    if group is None:
+        group = b"\x00\x00\x00"
+    elif not is_group_address(group):
+        raise ValueError("Group addresses have the form 01.01.xx")
+    return bytes((slot - 1,)) + group[::-1]
+
+
+def parse_group_addr(data: bytes) -> tuple[int, bytes | None]:
+    """POST_GROUP_ADDR: (1-based slot, group address in printed order or None if empty)."""
+    if len(data) < 4:
+        raise ValueError("POST_GROUP_ADDR too short")
+    group = bytes(data[1:4][::-1])
+    return data[0] + 1, None if group in _EMPTY_GROUPS else group
+
+
+@dataclass(frozen=True, slots=True)
+class Version:
+    reference: int
+    letter: str
+    number: int
+    profile: int
+
+    def __str__(self) -> str:
+        return f"{self.reference} {self.letter}{self.number:02d} (profile {self.profile})"
+
+
+def parse_version(data: bytes) -> Version:
+    """POST_NODE_APP_VERSION / POST_NODE_STACK_VERSION: ref u24 LE, index letter, index number, profile."""
+    if len(data) < 6:
+        raise ValueError("Version reply too short")
+    return Version(
+        reference=data[0] | (data[1] << 8) | (data[2] << 16),
+        letter=chr(data[3]) if 0x20 <= data[3] < 0x7F else "?",
+        number=data[4],
+        profile=data[5],
+    )
+
+
+parse_serial = parse_label

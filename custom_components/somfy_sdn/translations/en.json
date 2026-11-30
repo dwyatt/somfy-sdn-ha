@@ -97,6 +97,18 @@
     "select": {
       "preset": {
         "name": "Masking preset"
+      },
+      "direction": {
+        "name": "Motor direction",
+        "state": {
+          "standard": "Standard",
+          "reversed": "Reversed"
+        }
+      }
+    },
+    "text": {
+      "label": {
+        "name": "Motor label"
       }
     },
     "button": {
@@ -116,6 +128,12 @@
       },
       "jog_step": {
         "name": "Jog step"
+      },
+      "rolling_speed": {
+        "name": "Rolling speed"
+      },
+      "slow_speed": {
+        "name": "Slow speed"
       }
     }
   },
@@ -212,7 +230,7 @@
     },
     "read_settings": {
       "name": "Read motor settings",
-      "description": "Re-reads the limits and stored intermediate positions from masking motors."
+      "description": "Re-reads the limits, stored intermediate positions, speeds, direction and label from masking motors."
     }
   }
 }

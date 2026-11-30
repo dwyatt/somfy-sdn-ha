@@ -358,3 +358,54 @@ async def test_limits(hass: HomeAssistant, sim) -> None:
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(DOMAIN, "set_limit", {"entity_id": "cover.masking_bottom", "limit": "up",
                                                              "mode": "pulses", "value": 10}, blocking=True)
+
+
+async def test_motor_settings_entities(hass: HomeAssistant, sim) -> None:
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+    from custom_components.somfy_sdn import sdn
+
+    entry = await _setup(hass)
+    top = sdn.parse_address("0B.11.01")
+    motor = sim.motors[top]
+
+    assert hass.states.get("number.masking_top_rolling_speed").state == "28"
+    assert hass.states.get("number.masking_top_slow_speed").state == "16"
+    assert hass.states.get("text.masking_top_motor_label").state == "Mask Top"
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "0B.11.01")})
+    assert device.serial_number == "000123SM2547"
+    assert device.sw_version == "123456 A03 (profile 0), stack 10000 B01 (profile 0)"
+    direction = er.async_get(hass).async_get("select.masking_top_motor_direction")
+    assert direction is not None and direction.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+
+    await hass.services.async_call("button", "press", {"entity_id": "button.masking_top_identify"}, blocking=True)
+    assert motor.winks == 1
+
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": "number.masking_top_rolling_speed", "value": 20}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert motor.speed == (20, 20, 16)
+    assert hass.states.get("number.masking_top_rolling_speed").state == "20"
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": "number.masking_top_slow_speed", "value": 10}, blocking=True
+    )
+    assert motor.speed == (20, 20, 10)
+
+    await hass.services.async_call(
+        "text", "set_value", {"entity_id": "text.masking_top_motor_label", "value": "Top"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert motor.label == "Top"
+    assert hass.states.get("text.masking_top_motor_label").state == "Top"
+    with pytest.raises(Exception):
+        await hass.services.async_call(
+            "text", "set_value", {"entity_id": "text.masking_top_motor_label", "value": "Gauche é"}, blocking=True
+        )
+
+    # Reversing mirrors the IPs (IP2 = 20% of 3000 = 600 pulses -> 2400); the cover re-reads them.
+    await entry.runtime_data.async_set_direction("0B.11.01", sdn.MotorDirection.REVERSED)
+    await hass.async_block_till_done()
+    assert motor.motor_direction == sdn.MotorDirection.REVERSED
+    stored = hass.states.get("cover.masking_top").attributes["stored_ips"]
+    assert stored[2]["pulses"] == 2400

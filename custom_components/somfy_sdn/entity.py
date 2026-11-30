@@ -35,7 +35,7 @@ class SdnMotorEntity(CoordinatorEntity[SdnCoordinator]):
             name=f"Masking {motor.role.title()}",
             manufacturer="Somfy",
             model="Sonesse 30 RS485",
-            serial_number=motor.address,
+            # serial_number and sw_version are read from the motor (SdnCoordinator.async_read_device_info)
             via_device=(DOMAIN, coordinator.config_entry.entry_id),
         )
 

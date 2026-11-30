@@ -156,3 +156,105 @@ def test_parse_limits_and_ip():
     assert (ip.index, ip.pulses, ip.percent, ip.is_set) == (2, 600, 20, True)
     unset = sdn.parse_motor_ip(bytes([4, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0x80]))
     assert not unset.is_set and unset.pulses is None
+
+
+# ------------------------------------------------------------ motor settings (experimental)
+
+
+def test_motor_setting_payloads():
+    assert sdn.rolling_speed_data(28, 30, 16) == bytes([28, 30, 16])
+    with pytest.raises(ValueError):
+        sdn.rolling_speed_data(256, 0, 0)
+    assert sdn.label_data("Top") == b"Top" + b" " * 13
+    with pytest.raises(ValueError):
+        sdn.label_data("x" * 17)
+    with pytest.raises(ValueError):
+        sdn.label_data("Gauche é")
+    # SET_GROUP_ADDR: slot sent 0-based, address LSB first like the frame header
+    assert sdn.group_addr_data(1, sdn.parse_address("01.01.20")) == bytes([0x00, 0x20, 0x01, 0x01])
+    assert sdn.group_addr_data(16, None) == bytes([0x0F, 0, 0, 0])
+    assert sdn.get_group_addr_data(3) == bytes([0x02])
+    with pytest.raises(ValueError):
+        sdn.group_addr_data(17, None)
+    with pytest.raises(ValueError):
+        sdn.group_addr_data(1, sdn.parse_address("0B.11.01"))  # not a group address
+    assert sdn.is_group_address(sdn.parse_address("01.01.7F"))
+    assert not sdn.is_group_address(sdn.BROADCAST)
+
+
+def test_motor_setting_parsers():
+    assert sdn.parse_rolling_speed(bytes([28, 30, 16, 0, 0, 0])) == sdn.RollingSpeed(28, 30, 16)
+    assert sdn.parse_motor_direction(b"\x01") is sdn.MotorDirection.REVERSED
+    assert sdn.parse_motor_direction(b"\x07") == 7
+    assert sdn.parse_group_addr(bytes([0x00, 0x20, 0x01, 0x01])) == (1, sdn.parse_address("01.01.20"))
+    assert sdn.parse_group_addr(bytes([0x04, 0, 0, 0])) == (5, None)
+    assert sdn.parse_group_addr(bytes([0x04, 0xFF, 0x01, 0x01])) == (5, None)
+    v = sdn.parse_version(bytes([0x40, 0xE2, 0x01, ord("A"), 3, 0]))
+    assert (v.reference, v.letter, v.number, v.profile) == (123456, "A", 3, 0)
+    assert str(v) == "123456 A03 (profile 0)"
+    assert sdn.parse_serial(b"000123SM2547\x00\x00") == "000123SM2547"
+
+
+@pytest.mark.asyncio
+async def test_motor_settings_round_trip():
+    sim, bus = await _bus()
+    top = sdn.parse_address("0B.11.01")
+    motor = sim.motors[top]
+
+    await bus.command(top, Msg.SET_MOTOR_ROLLING_SPEED, sdn.rolling_speed_data(20, 99, 10))
+    frame = await bus.request(top, Msg.GET_MOTOR_ROLLING_SPEED, Msg.POST_MOTOR_ROLLING_SPEED)
+    assert sdn.parse_rolling_speed(frame.data) == sdn.RollingSpeed(20, 20, 10)  # "down" byte ignored
+
+    await bus.command(top, Msg.SET_NODE_LABEL, sdn.label_data("Top"))
+    assert sdn.parse_label((await bus.request(top, Msg.GET_NODE_LABEL, Msg.POST_NODE_LABEL)).data) == "Top"
+
+    await bus.command(top, Msg.SET_MOTOR_DIRECTION, bytes([sdn.MotorDirection.REVERSED]))
+    frame = await bus.request(top, Msg.GET_MOTOR_DIRECTION, Msg.POST_MOTOR_DIRECTION)
+    assert sdn.parse_motor_direction(frame.data) is sdn.MotorDirection.REVERSED
+
+    await bus.command(top, Msg.CTRL_WINK)
+    assert motor.winks == 1
+
+    frame = await bus.request(top, Msg.GET_NODE_APP_VERSION, Msg.POST_NODE_APP_VERSION)
+    assert sdn.parse_version(frame.data).reference == 123456
+    with pytest.raises(SdnNack):
+        await bus.command(top, Msg.SET_MOTOR_DIRECTION, bytes([5]))
+    await bus.close()
+
+
+@pytest.mark.asyncio
+async def test_group_move_reaches_only_members():
+    sim, bus = await _bus()
+    group = sdn.parse_address("01.01.20")
+    members = [sdn.parse_address("0B.11.01"), sdn.parse_address("0B.11.02")]
+    for addr in members:
+        await bus.command(addr, Msg.SET_GROUP_ADDR, sdn.group_addr_data(2, group))
+    frame = await bus.request(members[0], Msg.GET_GROUP_ADDR, Msg.POST_GROUP_ADDR, sdn.get_group_addr_data(2))
+    assert sdn.parse_group_addr(frame.data) == (2, group)
+
+    await bus.send(group, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, 3))
+    await asyncio.sleep(0.05)
+    sim.step_all(100000)
+    for addr, motor in sim.motors.items():
+        assert (motor.current_ip() == 3) == (addr in members)
+
+    await bus.command(members[0], Msg.SET_GROUP_ADDR, sdn.group_addr_data(2, None))
+    frame = await bus.request(members[0], Msg.GET_GROUP_ADDR, Msg.POST_GROUP_ADDR, sdn.get_group_addr_data(2))
+    assert sdn.parse_group_addr(frame.data) == (2, None)
+    await bus.close()
+
+
+@pytest.mark.asyncio
+async def test_reversing_direction_swaps_limits_and_mirrors_ips():
+    sim, bus = await _bus()
+    top = sdn.parse_address("0B.11.01")
+    sim.motors[top].down = 1000
+    await bus.command(top, Msg.SET_MOTOR_IP, sdn.set_ip_data(sdn.IpFunction.PULSES, 1, 750))
+    await bus.command(top, Msg.SET_MOTOR_DIRECTION, bytes([sdn.MotorDirection.REVERSED]))
+    frame = await bus.request(top, Msg.GET_MOTOR_IP, Msg.POST_MOTOR_IP, bytes([1]))
+    assert sdn.parse_motor_ip(frame.data).pulses == 250
+    lim = sdn.parse_limits((await bus.request(top, Msg.GET_MOTOR_LIMITS, Msg.POST_MOTOR_LIMITS)).data)
+    assert lim == sdn.Limits(up=0, down=1000)
+    frame = await bus.request(top, Msg.GET_MOTOR_ROLLING_SPEED, Msg.POST_MOTOR_ROLLING_SPEED)
+    assert sdn.parse_rolling_speed(frame.data) == sdn.RollingSpeed(28, 28, 16)  # speeds untouched
+    await bus.close()

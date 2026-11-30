@@ -1,8 +1,9 @@
-"""Stop-all button, plus per-motor jog up/down buttons."""
+"""Stop-all button, plus per-motor jog up/down and identify buttons."""
 
 from __future__ import annotations
 
-from homeassistant.components.button import ButtonEntity
+from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -16,7 +17,11 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     entities: list[ButtonEntity] = [SdnStopAllButton(coordinator)]
     for motor in coordinator.motors:
-        entities += [SdnJogButton(coordinator, motor, -1), SdnJogButton(coordinator, motor, 1)]
+        entities += [
+            SdnJogButton(coordinator, motor, -1),
+            SdnJogButton(coordinator, motor, 1),
+            SdnIdentifyButton(coordinator, motor),
+        ]
     async_add_entities(entities)
 
 
@@ -42,3 +47,17 @@ class SdnJogButton(SdnMotorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_jog_step(self.motor.address, self.direction)
+
+
+class SdnIdentifyButton(SdnMotorEntity, ButtonEntity):
+    """Wink: the motor gives a short jog so you can see which one it is."""
+
+    _attr_device_class = ButtonDeviceClass.IDENTIFY
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator, motor) -> None:
+        super().__init__(coordinator, motor)
+        self._attr_unique_id = f"{motor.address}_identify"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_wink(self.motor.address)
