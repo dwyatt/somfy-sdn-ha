@@ -120,6 +120,17 @@ sdn> q
 
 Copy `custom_components/somfy_sdn` into `/config/custom_components/`, or add this repository to the Marketplace (HACS) as a custom repository. Then restart Home Assistant.
 
+### Beta versions (HACS)
+
+Beta builds are published from the `develop` branch as GitHub **pre-releases** (tags like `v0.3.0b1`). HACS offers them only after you opt in for this repository:
+
+1. **Settings → Devices & services → Entities**. Search for "Somfy SDN" and find its **Pre-release** switch. HACS creates it disabled, so enable the entity first.
+2. Turn the switch on. HACS's update entity for this repository now offers the newest beta. Install it from **Settings → Updates**, then restart Home Assistant.
+
+Turn the switch off to go back to stable releases only.
+
+To cut a release, set `version` in `manifest.json` (e.g. `0.3.0b1` for a beta, `0.3.0` for stable), commit, then tag and push (`git tag v0.3.0b1 && git push origin v0.3.0b1`). [The release workflow](.github/workflows/release.yml) checks that the tag matches the manifest and creates the GitHub release. Tags ending in `aN`, `bN` or `rcN` are marked pre-release.
+
 **Settings → Devices & services → Add integration → Somfy SDN Screen Masking**
 
 1. **Serial port**: pick *Somfy SDN* under *Serial proxies*. Home Assistant broadcasts a discovery request on the bus.
