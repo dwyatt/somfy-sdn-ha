@@ -1,0 +1,76 @@
+"""Constants for the Somfy SDN screen masking integration."""
+
+from datetime import timedelta
+
+DOMAIN = "somfy_sdn"
+
+CONF_PORT = "port"
+CONF_MOTORS = "motors"
+CONF_PRESETS = "presets"
+CONF_ZERO_BASED_IP = "moveto_ip_zero_based"
+CONF_GROUP_MODE = "group_mode"
+CONF_POLL_INTERVAL = "poll_interval"
+
+ROLES = ("top", "bottom", "left", "right")
+
+GROUP_MODE_UNICAST = "unicast"
+GROUP_MODE_BROADCAST = "broadcast"
+
+DEFAULT_PRESETS = "1: Preset 1\n2: Preset 2\n3: Preset 3\n4: Preset 4"
+DEFAULT_POLL_INTERVAL = 30
+FAST_POLL = timedelta(seconds=1)
+FAST_POLL_DURATION = 45.0  # seconds of fast polling after a command (masking travel time + margin)
+
+DEFAULT_JOG_STEP = 50  # pulses
+
+ATTR_IP = "ip"
+ATTR_MODE = "mode"
+ATTR_VALUE = "value"
+ATTR_PULSES = "pulses"
+ATTR_LIMIT = "limit"
+ATTR_PRESET = "preset"
+
+SERVICE_MOVE_TO_IP = "move_to_ip"
+SERVICE_MOVE_TO_PULSES = "move_to_pulses"
+SERVICE_JOG = "jog"
+SERVICE_SET_IP = "set_ip"
+SERVICE_SET_LIMIT = "set_limit"
+SERVICE_LIMIT_JOG = "limit_jog"
+SERVICE_SAVE_PRESET = "save_preset"
+SERVICE_READ_SETTINGS = "read_settings"
+
+IP_MODE_CURRENT = "current_position"
+IP_MODE_PERCENT = "percent"
+IP_MODE_PULSES = "pulses"
+IP_MODE_DELETE = "delete"
+IP_MODES = (IP_MODE_CURRENT, IP_MODE_PERCENT, IP_MODE_PULSES, IP_MODE_DELETE)
+
+LIMIT_MODE_CURRENT = "current_position"
+LIMIT_MODE_PULSES = "pulses"
+LIMIT_MODES = (LIMIT_MODE_CURRENT, LIMIT_MODE_PULSES)
+
+
+def parse_presets(text: str) -> dict[int, str]:
+    """Parse lines of ``<IP index>: <name>`` into {index: name}."""
+    presets: dict[int, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        index, sep, name = line.partition(":")
+        if not sep:
+            index, sep, name = line.partition("=")
+        if not sep:
+            raise ValueError(f"Missing ':' in preset line {line!r}")
+        idx = int(index.strip())
+        if not 1 <= idx <= 16:
+            raise ValueError(f"IP index must be 1-16, got {idx}")
+        name = name.strip()
+        if not name:
+            raise ValueError(f"Preset {idx} has no name")
+        if idx in presets or name in presets.values():
+            raise ValueError(f"Duplicate preset {line!r}")
+        presets[idx] = name
+    if not presets:
+        raise ValueError("At least one preset is required")
+    return presets

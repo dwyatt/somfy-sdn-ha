@@ -1,0 +1,148 @@
+move_to_ip:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: cover
+  fields:
+    ip:
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 1
+          max: 16
+          mode: box
+
+move_to_pulses:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: cover
+  fields:
+    pulses:
+      required: true
+      example: 1250
+      selector:
+        number:
+          min: 0
+          max: 65535
+          mode: box
+
+jog:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: cover
+  fields:
+    pulses:
+      required: true
+      example: -25
+      selector:
+        number:
+          min: -65535
+          max: 65535
+          mode: box
+
+set_ip:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: cover
+  fields:
+    ip:
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 0
+          max: 16
+          mode: box
+    mode:
+      required: true
+      default: current_position
+      selector:
+        select:
+          translation_key: ip_mode
+          options:
+            - current_position
+            - percent
+            - pulses
+            - delete
+    value:
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 65535
+          mode: box
+
+save_preset:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: select
+  fields:
+    preset:
+      required: false
+      example: Scope 2.39:1
+      selector:
+        text:
+    ip:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 16
+          mode: box
+
+set_limit:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: cover
+  fields:
+    limit:
+      required: true
+      selector:
+        select:
+          translation_key: limit
+          options:
+            - up
+            - down
+    mode:
+      required: true
+      default: current_position
+      selector:
+        select:
+          translation_key: limit_mode
+          options:
+            - current_position
+            - pulses
+    value:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
+
+limit_jog:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: cover
+  fields:
+    pulses:
+      required: true
+      example: 20
+      selector:
+        number:
+          min: -65535
+          max: 65535
+          mode: box
+
+read_settings:
+  target:
+    entity:
+      integration: somfy_sdn
+      domain: cover

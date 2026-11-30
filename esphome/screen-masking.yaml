@@ -1,0 +1,77 @@
+# Waveshare ESP32-S3-RS485-CAN as an ESPHome serial proxy for a Somfy SDN (RS485) bus.
+# Home Assistant talks SDN through this port; the ESP does no protocol work itself.
+# Needs ESPHome 2026.5 or newer (serial_proxy) and Home Assistant 2026.5 or newer.
+
+substitutions:
+  name: screen-masking
+  friendly_name: Screen Masking
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+logger:
+  # The USB-C port is the S3's native USB; keep logs off the RS485 UART
+  hardware_uart: USB_SERIAL_JTAG
+  level: DEBUG
+  logs:
+    serial_proxy: INFO
+
+api:
+  encryption:
+    key: !secret screen_masking_api_key
+
+ota:
+  - platform: esphome
+    password: !secret screen_masking_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: ${name}-fallback
+
+captive_portal:
+
+# Onboard isolated RS485 transceiver: TXD = GPIO17, RXD = GPIO18.
+# The transceiver's DE/RE pins are on the RS485_EN net, which the schematic routes to GPIO21.
+# The UART must drive it (RS485 half-duplex), or nothing is ever transmitted onto the bus.
+uart:
+  - id: sdn_uart
+    tx_pin: GPIO17
+    rx_pin: GPIO18
+    flow_control_pin: GPIO21   # RS485_EN -> transceiver DE/RE
+    baud_rate: 4800   # Somfy SDN: 4800 baud, 8 data bits, odd parity, 1 stop bit
+    data_bits: 8
+    parity: ODD
+    stop_bits: 1
+    rx_buffer_size: 512
+    tx_buffer_size: 256
+    # Uncomment to log every byte sent and received in the ESPHome log (wiring diagnosis).
+    # debug:
+    #   direction: BOTH
+    #   dummy_receiver: false
+
+serial_proxy:
+  - id: sdn_proxy
+    uart_id: sdn_uart
+    name: Somfy SDN        # shown in HA under Settings > Connectivity > Serial
+    port_type: RS485
+
+sensor:
+  - platform: wifi_signal
+    name: WiFi signal
+    update_interval: 60s
+  - platform: uptime
+    name: Uptime
+
+button:
+  - platform: restart
+    name: Restart

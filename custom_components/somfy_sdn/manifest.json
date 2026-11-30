@@ -1,0 +1,15 @@
+{
+  "domain": "somfy_sdn",
+  "name": "Somfy SDN Screen Masking",
+  "after_dependencies": ["esphome"],
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["usb"],
+  "documentation": "https://github.com/your-github/somfy-sdn-masking",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/your-github/somfy-sdn-masking/issues",
+  "loggers": ["custom_components.somfy_sdn"],
+  "requirements": ["serialx>=1.2.0"],
+  "version": "0.2.0"
+}

@@ -1,0 +1,340 @@
+"""Polling coordinator and command layer for the SDN masking motors."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+import logging
+import time
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from . import sdn
+from .bus import SdnBus, SdnError, SdnTimeout
+from .const import (
+    CONF_GROUP_MODE,
+    CONF_MOTORS,
+    CONF_POLL_INTERVAL,
+    CONF_PRESETS,
+    CONF_ZERO_BASED_IP,
+    DEFAULT_JOG_STEP,
+    DEFAULT_POLL_INTERVAL,
+    DEFAULT_PRESETS,
+    DOMAIN,
+    FAST_POLL,
+    FAST_POLL_DURATION,
+    GROUP_MODE_BROADCAST,
+    IP_MODE_CURRENT,
+    IP_MODE_DELETE,
+    IP_MODE_PERCENT,
+    IP_MODE_PULSES,
+    LIMIT_MODE_CURRENT,
+    LIMIT_MODE_PULSES,
+    ROLES,
+    parse_presets,
+)
+from .sdn import IntermediatePosition, IpFunction, Limit, LimitFunction, Limits, Msg, MoveTo
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class MotorState:
+    available: bool
+    percent: int | None = None  # Somfy convention: 0 = up limit, 100 = down limit
+    pulses: int | None = None
+    ip: int | None = None
+    status: sdn.Status | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Motor:
+    role: str
+    address: str
+
+    @property
+    def addr(self) -> bytes:
+        return sdn.parse_address(self.address)
+
+
+class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
+    """Owns the bus; polls status/position and sends commands."""
+
+    config_entry: ConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, bus: SdnBus) -> None:
+        self.slow_interval = timedelta(seconds=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL))
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=DOMAIN,
+            update_interval=self.slow_interval,
+            always_update=False,
+            # Default cooldown is 10 s, which would delay fast polling after back-to-back commands
+            request_refresh_debouncer=Debouncer(hass, _LOGGER, cooldown=0.3, immediate=True),
+        )
+        self.bus = bus
+        self.motors = [
+            Motor(role, addr)
+            for role in ROLES
+            if (addr := entry.data[CONF_MOTORS].get(role))
+        ]
+        self.presets = parse_presets(entry.options.get(CONF_PRESETS, DEFAULT_PRESETS))
+        self.zero_based_ip = entry.options.get(CONF_ZERO_BASED_IP, False)
+        self.broadcast = entry.options.get(CONF_GROUP_MODE) == GROUP_MODE_BROADCAST
+        self._fast_until = 0.0
+        # Settings read from the motors (refreshed at startup and after every change)
+        self.limits: dict[str, Limits | None] = {}
+        self.ip_table: dict[str, dict[int, IntermediatePosition]] = {}
+        # Per-motor jog step in pulses (owned by the "Jog step" number entities)
+        self.jog_steps: dict[str, int] = {}
+
+    # ------------------------------------------------------------------ polling
+
+    async def _async_update_data(self) -> dict[str, MotorState]:
+        try:
+            await self.bus.connect()
+        except (OSError, TimeoutError, ConnectionError, ValueError, SdnError, HomeAssistantError) as err:
+            raise UpdateFailed(f"Cannot open SDN bus: {err}") from err
+
+        data: dict[str, MotorState] = {}
+        for motor in self.motors:
+            data[motor.address] = await self._poll_motor(motor)
+
+        if not any(s.available for s in data.values()):
+            raise UpdateFailed("No SDN motor answered")
+
+        moving = any(s.status and s.status.running for s in data.values())
+        if moving:
+            self._fast_until = max(self._fast_until, time.monotonic() + 3)
+        self.update_interval = FAST_POLL if time.monotonic() < self._fast_until else self.slow_interval
+        return data
+
+    async def _poll_motor(self, motor: Motor) -> MotorState:
+        try:
+            status = sdn.parse_status(
+                (await self.bus.request(motor.addr, Msg.GET_MOTOR_STATUS, Msg.POST_MOTOR_STATUS)).data
+            )
+            pos = sdn.parse_position(
+                (await self.bus.request(motor.addr, Msg.GET_MOTOR_POSITION, Msg.POST_MOTOR_POSITION)).data
+            )
+        except SdnTimeout:
+            _LOGGER.debug("Motor %s (%s) did not answer", motor.role, motor.address)
+            return MotorState(available=False)
+        except (SdnError, ValueError) as err:
+            _LOGGER.debug("Motor %s (%s) poll failed: %s", motor.role, motor.address, err)
+            return MotorState(available=False)
+        if status.status in (sdn.MotorStatus.BLOCKED, sdn.MotorStatus.LOCKED) or status.cause >= 0x20 and status.cause != 0xFF:
+            _LOGGER.warning(
+                "Masking motor %s (%s) status=%s cause=%s",
+                motor.role,
+                motor.address,
+                sdn.MotorStatus(status.status).name if status.status <= 3 else status.status,
+                status.cause_text,
+            )
+        return MotorState(available=True, percent=pos.percent, pulses=pos.pulses, ip=pos.ip, status=status)
+
+    def _boost(self) -> None:
+        self._fast_until = time.monotonic() + FAST_POLL_DURATION
+        self.update_interval = FAST_POLL
+
+    # ------------------------------------------------------------------ commands
+
+    def ip_wire_value(self, ip: int) -> int:
+        """Convert a 1-based IP index (as shown in Somfy tools) to the CTRL_MOVETO value."""
+        return ip - 1 if self.zero_based_ip else ip
+
+    async def _command(
+        self,
+        motors: list[Motor],
+        msg: Msg,
+        data: bytes,
+        *,
+        allow_broadcast: bool = False,
+        boost: bool = True,
+    ) -> None:
+        errors: list[str] = []
+        try:
+            await self.bus.connect()
+            if allow_broadcast and self.broadcast and len(motors) > 1 and len(motors) == len(self.motors):
+                # One frame, all motors start together. Multicast gets no ACK, so errors are silent.
+                await self.bus.send(sdn.BROADCAST, msg, data)
+            else:
+                for motor in motors:
+                    try:
+                        await self.bus.command(motor.addr, msg, data)
+                    except SdnError as err:
+                        errors.append(f"{motor.role}: {err}")
+        except (SdnError, OSError, ConnectionError, TimeoutError) as err:
+            raise HomeAssistantError(f"SDN bus error: {err}") from err
+        finally:
+            if boost:
+                self._boost()
+            await self.async_request_refresh()
+        if errors:
+            raise HomeAssistantError("Masking command failed for " + "; ".join(errors))
+
+    def motor(self, address: str) -> Motor:
+        return next(m for m in self.motors if m.address == address)
+
+    async def async_move(self, address: str, function: MoveTo, value: int = 0) -> None:
+        await self._command([self.motor(address)], Msg.CTRL_MOVETO, sdn.moveto_data(function, value))
+
+    async def async_move_to_ip(self, address: str, ip: int) -> None:
+        await self.async_move(address, MoveTo.IP, self.ip_wire_value(ip))
+
+    async def async_stop(self, address: str | None = None) -> None:
+        motors = self.motors if address is None else [self.motor(address)]
+        await self._command(motors, Msg.CTRL_STOP, sdn.STOP_DATA, allow_broadcast=True)
+
+    async def async_move_all_to_ip(self, ip: int) -> None:
+        await self._command(
+            self.motors, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, self.ip_wire_value(ip)), allow_broadcast=True
+        )
+
+    # ---- precise positioning (encoder pulses; 0 = up limit, increasing downward)
+
+    def _check_pulses(self, address: str, pulses: int) -> None:
+        limits = self.limits.get(address)
+        if pulses < 0 or (limits is not None and pulses > limits.down):
+            top = limits.down if limits else 65535
+            raise ServiceValidationError(f"Pulse position {pulses} is outside 0..{top} for this motor")
+
+    async def async_move_to_pulses(self, address: str, pulses: int) -> None:
+        self._check_pulses(address, pulses)
+        await self.async_move(address, MoveTo.POSITION_PULSES, pulses)
+
+    async def async_jog(self, address: str, pulses: int) -> None:
+        """Relative move by encoder pulses: positive = down, negative = up. Stops at the limits."""
+        if pulses == 0:
+            return
+        motor = self.motor(address)
+        if abs(pulses) >= sdn.MIN_JOG_PULSES:
+            await self._command([motor], Msg.CTRL_MOVEOF, sdn.jog_pulses_data(pulses))
+            return
+        # The motor refuses jogs below MIN_JOG_PULSES, so move to an absolute position instead.
+        try:
+            await self.bus.connect()
+            current = sdn.parse_position(
+                (await self.bus.request(motor.addr, Msg.GET_MOTOR_POSITION, Msg.POST_MOTOR_POSITION)).data
+            ).pulses
+        except (SdnError, OSError, ConnectionError, TimeoutError, ValueError) as err:
+            raise HomeAssistantError(f"Could not read the position of {motor.role}: {err}") from err
+        limits = self.limits.get(address)
+        target = max(0, current + pulses)
+        if limits is not None:
+            target = min(target, limits.down)
+        if target != current:  # already at the limit in that direction: nothing to do, like a jog
+            await self.async_move(address, MoveTo.POSITION_PULSES, target)
+
+    async def async_jog_step(self, address: str, direction: int) -> None:
+        await self.async_jog(address, direction * self.jog_steps.get(address, DEFAULT_JOG_STEP))
+
+    async def async_next_ip(self, address: str, down: bool) -> None:
+        func = sdn.MoveOf.NEXT_IP_DOWN if down else sdn.MoveOf.NEXT_IP_UP
+        await self._command([self.motor(address)], Msg.CTRL_MOVEOF, sdn.moveof_data(func))
+
+    # ---- intermediate positions
+
+    async def async_set_ip(self, address: str, ip: int, mode: str, value: int | None = None) -> None:
+        motor = self.motor(address)
+        if mode == IP_MODE_DELETE:
+            data = sdn.set_ip_data(IpFunction.DELETE, ip)
+        elif mode == IP_MODE_CURRENT:
+            data = sdn.set_ip_data(IpFunction.CURRENT_POSITION, ip)
+        elif value is None:
+            raise ServiceValidationError(f"A value is required to set an IP by {mode}")
+        elif mode == IP_MODE_PERCENT:
+            if not 0 <= value <= 100:
+                raise ServiceValidationError("Percent must be 0-100")
+            data = sdn.set_ip_data(IpFunction.PERCENT, ip, value)
+        elif mode == IP_MODE_PULSES:
+            self._check_pulses(address, value)
+            data = sdn.set_ip_data(IpFunction.PULSES, ip, value)
+        else:
+            raise ServiceValidationError(f"Unknown mode {mode}")
+        try:
+            await self._command([motor], Msg.SET_MOTOR_IP, data, boost=False)
+        finally:
+            await self.async_read_settings([motor], ips=None if ip == 0 else [ip])
+
+    async def async_save_preset(self, ip: int) -> None:
+        """Store every motor's current position as IP ``ip``."""
+        try:
+            await self._command(self.motors, Msg.SET_MOTOR_IP, sdn.set_ip_data(IpFunction.CURRENT_POSITION, ip), boost=False)
+        finally:
+            await self.async_read_settings(self.motors, ips=[ip])
+
+    # ---- limits
+
+    async def async_set_limit(self, address: str, limit: str, mode: str, value: int | None = None) -> None:
+        motor = self.motor(address)
+        target = Limit.UP if limit == "up" else Limit.DOWN
+        if mode == LIMIT_MODE_CURRENT:
+            data = sdn.set_limits_data(LimitFunction.CURRENT_POSITION, target)
+        elif mode == LIMIT_MODE_PULSES:
+            if target is Limit.UP:
+                raise ServiceValidationError(
+                    "The up limit is the 0-pulse reference; move the shade there and use current_position"
+                )
+            if value is None or not 1 <= value <= 0xFFFF:
+                raise ServiceValidationError("Down limit in pulses must be 1-65535")
+            data = sdn.set_limits_data(LimitFunction.PULSES, target, value)
+        else:
+            raise ServiceValidationError(f"Unknown mode {mode}")
+        try:
+            await self._command([motor], Msg.SET_MOTOR_LIMITS, data, boost=False)
+        finally:
+            await self.async_read_settings([motor])
+
+    async def async_limit_jog(self, address: str, pulses: int) -> None:
+        """Adjustment jog used while setting limits. This CAN move past the current limits."""
+        if pulses == 0 or abs(pulses) > 0xFFFF:
+            raise ServiceValidationError("pulses must be non-zero and within +/-65535")
+        if abs(pulses) < sdn.MIN_JOG_PULSES:
+            # No absolute equivalent exists for moving past the limits, so this can't be emulated.
+            raise ServiceValidationError(f"The motor's minimum limit jog is {sdn.MIN_JOG_PULSES} pulses")
+        target = Limit.DOWN if pulses > 0 else Limit.UP
+        await self._command(
+            [self.motor(address)], Msg.SET_MOTOR_LIMITS, sdn.set_limits_data(LimitFunction.JOG_PULSES, target, abs(pulses))
+        )
+
+    # ---- settings readout
+
+    async def async_read_settings(self, motors: list[Motor] | None = None, ips: list[int] | None = None) -> None:
+        """Read limits and stored IPs (all 16 unless ``ips`` is given) from the motors."""
+        for motor in motors or self.motors:
+            try:
+                self.limits[motor.address] = sdn.parse_limits(
+                    (await self.bus.request(motor.addr, Msg.GET_MOTOR_LIMITS, Msg.POST_MOTOR_LIMITS)).data
+                )
+            except (SdnError, ValueError) as err:
+                _LOGGER.debug("Could not read limits of %s: %s", motor.address, err)
+            table = self.ip_table.setdefault(motor.address, {})
+            for idx in ips or range(1, 17):
+                try:
+                    frame = await self.bus.request(motor.addr, Msg.GET_MOTOR_IP, Msg.POST_MOTOR_IP, bytes([idx]))
+                    table[idx] = sdn.parse_motor_ip(frame.data)
+                except (SdnError, ValueError) as err:
+                    _LOGGER.debug("Could not read IP%s of %s: %s", idx, motor.address, err)
+            self.async_update_listeners()
+
+    # ------------------------------------------------------------------ derived state
+
+    @property
+    def current_preset_ip(self) -> int | None:
+        """IP index all motors are parked at, if they agree."""
+        if not self.data:
+            return None
+        states = [self.data.get(m.address) for m in self.motors]
+        if not states or any(s is None or not s.available or s.ip is None for s in states):
+            return None
+        if any(s.status and s.status.running for s in states):
+            return None
+        ips = {s.ip for s in states}
+        return ips.pop() if len(ips) == 1 else None
