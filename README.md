@@ -211,7 +211,7 @@ Setup creates one preset group, **All motors**, with placeholder presets. Edit i
 
 ### Preset groups
 
-A preset group is a set of motors that move to the same intermediate position together. Each group has its own device and **Preset** select. On the integration's page (**Settings → Devices & services → Somfy SDN**), use **Add preset group**, or a group's **⋮ → Reconfigure** to edit it:
+A preset group is a set of motors that move to the same intermediate position together. Each group has its own device and **Preset** select. On the integration's page (**Settings → Devices & services → Somfy SDN**), use **Add preset group**, or the **gear icon** on a group's row to edit it (motors, name, presets and start mode) without recreating the group:
 
 - **Name**: the group's device name. A new group's select is `select.<name>_preset`.
 - **Motors**: the motors in the group. A motor can be in any number of groups.
