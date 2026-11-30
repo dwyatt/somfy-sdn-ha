@@ -105,7 +105,7 @@ class SdnBus:
         self._closing = False
         self._reader, self._writer = await self._opener()
         self._decoder = FrameDecoder()
-        self._read_task = asyncio.create_task(self._read_loop(), name="somfy_sdn_reader")
+        self._read_task = asyncio.create_task(self._read_loop(), name="somfy_sdn_rs485_reader")
         _LOGGER.debug("Opened SDN bus on %s", _redact(self.url))
 
     async def close(self) -> None:

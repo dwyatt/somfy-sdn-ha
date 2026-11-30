@@ -1,10 +1,14 @@
-# Somfy SDN for Home Assistant
+# Somfy SDN RS485 for Home Assistant
 
-Controls Somfy motors on an **SDN (Somfy Digital Network, RS485)** bus from Home Assistant, such as the Sonesse 30 RS485. The custom integration `somfy_sdn` speaks the SDN protocol over a serial port. That port is usually an ESPHome **serial proxy** (an ESP32 with an RS485 transceiver that only passes bytes through), but a USB-RS485 adapter works too.
+Direct RS485 control of Somfy SDN motors through an ESPHome serial proxy or USB-RS485 adapter. No UAI+ gateway needed.
+
+Not to be confused with the UAI+-based *Somfy SDN* integration ([ajguerre1/ha-somfy](https://github.com/ajguerre1/ha-somfy)).
+
+Controls Somfy motors on an **SDN (Somfy Digital Network, RS485)** bus from Home Assistant, such as the Sonesse 30 RS485. The custom integration `somfy_sdn_rs485` speaks the SDN protocol over a serial port. That port is usually an ESPHome **serial proxy** (an ESP32 with an RS485 transceiver that only passes bytes through), but a USB-RS485 adapter works too.
 
 ```
 Home Assistant ──(ESPHome native API, encrypted)──> ESP32-S3-RS485-CAN ──RS485 4800 8O1──> Somfy power panel ──> SDN motors
-  somfy_sdn integration                                serial_proxy (pass-through)
+  somfy_sdn_rs485 integration                                serial_proxy (pass-through)
 ```
 
 Each motor becomes a cover with precise positioning in encoder pulses, plus its stored **intermediate positions (IP 1–16)**, limits, speed, label and direction. **Preset groups** move several motors to the same IP at once. Each motor goes to its own stored position for that IP, so a group preset can be a whole scene.
@@ -41,14 +45,14 @@ Most actions target one or more **covers**. `save_preset` targets a group's **Pr
 
 | Action | Fields | Notes |
 |---|---|---|
-| `somfy_sdn.move_to_pulses` | `pulses` | Absolute move to a pulse count (0 … down limit). |
-| `somfy_sdn.jog` | `pulses` (signed) | Relative move: **positive = down**, negative = up. Stops at the limits. The motor refuses jogs below 10 pulses, so smaller ones are sent as an absolute move to the current position ± `pulses`. |
-| `somfy_sdn.move_to_ip` | `ip` 1–16 | Move to one stored IP. |
-| `somfy_sdn.set_ip` | `ip`, `mode`, `value` | `mode`: `current_position`, `percent` (value 0–100), `pulses` (value), or `delete` (`ip: 0` deletes all IPs). |
-| `somfy_sdn.save_preset` | `preset` *or* `ip` | Stores the current position of **every motor in the group** as that preset's IP. |
-| `somfy_sdn.set_limit` | `limit` (up/down), `mode`, `value` | `current_position` for either limit, or `pulses` for the down limit only. |
-| `somfy_sdn.limit_jog` | `pulses` (signed) | Adjustment jog that **can move past the current limits**, for setting them. At least 10 pulses: the motor's minimum, and there is no absolute-move substitute past a limit. |
-| `somfy_sdn.read_settings` | | Re-reads limits, stored IPs, speeds, direction and label. This also happens automatically at startup and after every change. |
+| `somfy_sdn_rs485.move_to_pulses` | `pulses` | Absolute move to a pulse count (0 … down limit). |
+| `somfy_sdn_rs485.jog` | `pulses` (signed) | Relative move: **positive = down**, negative = up. Stops at the limits. The motor refuses jogs below 10 pulses, so smaller ones are sent as an absolute move to the current position ± `pulses`. |
+| `somfy_sdn_rs485.move_to_ip` | `ip` 1–16 | Move to one stored IP. |
+| `somfy_sdn_rs485.set_ip` | `ip`, `mode`, `value` | `mode`: `current_position`, `percent` (value 0–100), `pulses` (value), or `delete` (`ip: 0` deletes all IPs). |
+| `somfy_sdn_rs485.save_preset` | `preset` *or* `ip` | Stores the current position of **every motor in the group** as that preset's IP. |
+| `somfy_sdn_rs485.set_limit` | `limit` (up/down), `mode`, `value` | `current_position` for either limit, or `pulses` for the down limit only. |
+| `somfy_sdn_rs485.limit_jog` | `pulses` (signed) | Adjustment jog that **can move past the current limits**, for setting them. At least 10 pulses: the motor's minimum, and there is no absolute-move substitute past a limit. |
+| `somfy_sdn_rs485.read_settings` | | Re-reads limits, stored IPs, speeds, direction and label. This also happens automatically at startup and after every change. |
 
 Changing IPs or limits is only available as actions, not as dashboard controls, so a stray tap can't change them.
 
@@ -82,7 +86,7 @@ To see every byte the ESP sends and receives, uncomment the `debug:` block under
 
 ## 3. (Optional) Bench test first
 
-`tools/sdn_cli.py` talks to the motors directly through the proxy. It uses the integration's own protocol code (`custom_components/somfy_sdn/pysomfysdn/`) without needing Home Assistant. It needs exclusive use of the port, so disable the `somfy_sdn` integration while you run it.
+`tools/sdn_cli.py` talks to the motors directly through the proxy. It uses the integration's own protocol code (`custom_components/somfy_sdn_rs485/pysomfysdn/`) without needing Home Assistant. It needs exclusive use of the port, so disable the `somfy_sdn_rs485` integration while you run it.
 
 ### Set up a virtual environment
 
@@ -186,13 +190,13 @@ python3 tools/sdn_cli.py "$URL" group-stop 01.01.20
 
 ## 4. Install the integration
 
-Copy `custom_components/somfy_sdn` into `/config/custom_components/`, or add this repository to the Marketplace (HACS) as a custom repository. Then restart Home Assistant.
+Copy `custom_components/somfy_sdn_rs485` into `/config/custom_components/`, or add this repository to the Marketplace (HACS) as a custom repository. Then restart Home Assistant.
 
 ### Beta versions (HACS)
 
 Beta builds are published from the `develop` branch as GitHub **pre-releases** (tags like `v0.4.0b1`). HACS offers them only after you opt in for this repository:
 
-1. **Settings → Devices & services → Entities**. Search for "Somfy SDN" and find its **Pre-release** switch. HACS creates it disabled, so enable the entity first.
+1. **Settings → Devices & services → Entities**. Search for "Somfy SDN RS485" and find its **Pre-release** switch. HACS creates it disabled, so enable the entity first.
 2. Turn the switch on. HACS's update entity for this repository now offers the newest beta. Install it from **Settings → Updates**, then restart Home Assistant.
 
 Turn the switch off to go back to stable releases only.
@@ -201,7 +205,7 @@ To cut a release, set `version` in `manifest.json` (e.g. `0.4.0b1` for a beta, `
 
 ### Set up
 
-**Settings → Devices & services → Add integration → Somfy SDN**
+**Settings → Devices & services → Add integration → Somfy SDN RS485**
 
 1. **Serial port**: pick *Somfy SDN* under *Serial proxies* (or your USB-RS485 adapter). Home Assistant broadcasts a discovery request on the bus.
 2. **Choose motors**: every motor that answered is selected. Deselect any you don't want, or type an address from a motor label (`AA.BB.CC`) for one that didn't answer.
@@ -211,7 +215,7 @@ Setup creates one preset group, **All motors**, with placeholder presets. Edit i
 
 ### Preset groups
 
-A preset group is a set of motors that move to the same intermediate position together. Each group has its own device and **Preset** select. On the integration's page (**Settings → Devices & services → Somfy SDN**), use **Add preset group**, or the **gear icon** on a group's row to edit it (motors, name, presets and start mode) without recreating the group:
+A preset group is a set of motors that move to the same intermediate position together. Each group has its own device and **Preset** select. On the integration's page (**Settings → Devices & services → Somfy SDN RS485**), use **Add preset group**, or the **gear icon** on a group's row to edit it (motors, name, presets and start mode) without recreating the group:
 
 - **Name**: the group's device name. A new group's select is `select.<name>_preset`.
 - **Motors**: the motors in the group. A motor can be in any number of groups.
@@ -230,7 +234,7 @@ Deleting a group removes its device and select. The motors and their stored IPs 
 ### Rediscovering motors
 
 To rescan the bus after adding or replacing a motor, or to rename one:
-**Settings → Devices & services → Somfy SDN → ⋮ → Reconfigure**.
+**Settings → Devices & services → Somfy SDN RS485 → ⋮ → Reconfigure**.
 
 - It searches the bus again and lists every motor that answered. A motor that is configured but didn't answer is listed as *not answering* and stays selected unless you deselect it.
 - Then name the motors again; the current names are pre-filled. Submit, and the integration reloads. Preset groups and options are kept.
@@ -240,11 +244,11 @@ To rescan the bus after adding or replacing a motor, or to rename one:
 
 ### Building a preset from Home Assistant
 
-1. Move each shade into place: select the nearest existing preset, then adjust each motor with its jog buttons (set the jog step first), the *Position (pulses)* box, or `somfy_sdn.jog` / `somfy_sdn.move_to_pulses`.
+1. Move each shade into place: select the nearest existing preset, then adjust each motor with its jog buttons (set the jog step first), the *Position (pulses)* box, or `somfy_sdn_rs485.jog` / `somfy_sdn_rs485.move_to_pulses`.
 2. Store every motor's position in the group at once:
 
    ```yaml
-   action: somfy_sdn.save_preset
+   action: somfy_sdn_rs485.save_preset
    target:
      entity_id: select.screen_masking_preset
    data:
@@ -254,7 +258,7 @@ To rescan the bus after adding or replacing a motor, or to rename one:
    For a new preset, first add a line for it to the group's presets (for example `5: Flat 1.85:1`), then save it with `ip: 5`.
 3. Each cover's `stored_ips` attribute updates right away.
 
-To change one motor's position for a preset only, move that shade and use `somfy_sdn.set_ip` with `mode: current_position`. You can also store a pulse count directly with `mode: pulses`, for example to copy the left shade's value to the right shade for a symmetric mask.
+To change one motor's position for a preset only, move that shade and use `somfy_sdn_rs485.set_ip` with `mode: current_position`. You can also store a pulse count directly with `mode: pulses`, for example to copy the left shade's value to the right shade for a symmetric mask.
 
 ### Adjusting limits
 
@@ -265,10 +269,10 @@ The jog buttons, `jog` and `move_to_pulses` all stay inside the current limits. 
 - action: cover.close_cover            # go to the current down limit
   target: { entity_id: cover.masking_bottom }
 # ...wait for it to stop, then:
-- action: somfy_sdn.limit_jog          # 40 pulses further down, past the limit
+- action: somfy_sdn_rs485.limit_jog          # 40 pulses further down, past the limit
   target: { entity_id: cover.masking_bottom }
   data: { pulses: 40 }
-- action: somfy_sdn.set_limit
+- action: somfy_sdn_rs485.set_limit
   target: { entity_id: cover.masking_bottom }
   data: { limit: down, mode: current_position }
 ```
@@ -344,12 +348,12 @@ Enable debug logging to see every frame:
 ```yaml
 logger:
   logs:
-    custom_components.somfy_sdn: debug
+    custom_components.somfy_sdn_rs485: debug
 ```
 
 ## Protocol notes
 
-The protocol code lives in [`custom_components/somfy_sdn/pysomfysdn/`](custom_components/somfy_sdn/pysomfysdn/) and has no Home Assistant imports:
+The protocol code lives in [`custom_components/somfy_sdn_rs485/pysomfysdn/`](custom_components/somfy_sdn_rs485/pysomfysdn/) and has no Home Assistant imports:
 
 - `protocol.py`: frame encoding and decoding, message IDs, payload helpers and parsers (no I/O).
 - `bus.py`: `SdnBus`, an async bus master over any [`serialx`](https://pypi.org/project/serialx/) URL. It handles request/reply matching, ACK/NACK, retries, message spacing and resynchronising after garbage on the line.

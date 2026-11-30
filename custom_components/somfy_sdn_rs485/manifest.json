@@ -1,6 +1,6 @@
 {
-  "domain": "somfy_sdn",
-  "name": "Somfy SDN",
+  "domain": "somfy_sdn_rs485",
+  "name": "Somfy SDN RS485",
   "after_dependencies": [
     "esphome"
   ],
@@ -14,7 +14,7 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/dwyatt/somfy-sdn-ha/issues",
   "loggers": [
-    "custom_components.somfy_sdn"
+    "custom_components.somfy_sdn_rs485"
   ],
   "requirements": [
     "serialx>=1.2.0"

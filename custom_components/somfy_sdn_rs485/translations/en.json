@@ -40,7 +40,7 @@
       "no_motors": "Select at least one motor.",
       "missing_name": "Give every motor a name.",
       "duplicate_name": "Two motors have the same name.",
-      "already_configured_other": "These motors are already used by another Somfy SDN entry."
+      "already_configured_other": "These motors are already used by another Somfy SDN RS485 entry."
     },
     "abort": {
       "already_configured": "These motors are already configured.",
@@ -50,7 +50,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Somfy SDN options",
+        "title": "Somfy SDN RS485 options",
         "description": "Presets are set per preset group: open the integration's page and edit a group, or add one.",
         "data": {
           "poll_interval": "Idle polling interval"

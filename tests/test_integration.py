@@ -12,10 +12,10 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from custom_components.somfy_sdn.pysomfysdn.testing import SimBus, default_motors
+from custom_components.somfy_sdn_rs485.pysomfysdn.testing import SimBus, default_motors
 
-from custom_components.somfy_sdn.const import DOMAIN
-from custom_components.somfy_sdn.helpers import get_device
+from custom_components.somfy_sdn_rs485.const import DOMAIN
+from custom_components.somfy_sdn_rs485.helpers import get_device
 
 PORT = "esphome-hass://esphome/01ABC?port_name=Somfy+SDN"
 
@@ -24,9 +24,9 @@ PORT = "esphome-hass://esphome/01ABC?port_name=Somfy+SDN"
 def sim():
     bus = SimBus(default_motors())
     with (
-        patch("custom_components.somfy_sdn.pysomfysdn.bus.serialx_opener", return_value=bus.open),
-        patch("custom_components.somfy_sdn.pysomfysdn.bus.T_REQ", 0.002),  # keep the suite fast
-        patch("custom_components.somfy_sdn.coordinator.GROUP_SETTLE", 0),
+        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.serialx_opener", return_value=bus.open),
+        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.T_REQ", 0.002),  # keep the suite fast
+        patch("custom_components.somfy_sdn_rs485.coordinator.GROUP_SETTLE", 0),
     ):
         yield bus
 
@@ -69,7 +69,7 @@ def _group(name="Screen Masking", motors=None, presets=PRESETS, mode="unicast") 
 async def _setup(hass: HomeAssistant, groups: list[dict] | None = None) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
-        title="Somfy SDN",
+        title="Somfy SDN RS485",
         unique_id="-".join(sorted(MOTORS)),
         data={"port": PORT, "motors": dict(MOTORS)},
         options={"poll_interval": 30},
@@ -93,7 +93,7 @@ async def test_config_flow_discovers_and_names(hass: HomeAssistant, sim) -> None
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "user"
 
-    with patch("custom_components.somfy_sdn.async_setup_entry", return_value=True):
+    with patch("custom_components.somfy_sdn_rs485.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"port": PORT})
         assert result["step_id"] == "motors"
         assert result["description_placeholders"]["count"] == "4"
@@ -116,7 +116,7 @@ async def test_config_flow_discovers_and_names(hass: HomeAssistant, sim) -> None
             result["flow_id"], {"0B.11.01": "Top", "0B.11.03": "Left", "0B.11.04": "Right"}
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "Somfy SDN"
+    assert result["title"] == "Somfy SDN RS485"
     assert result["data"] == {"port": PORT, "motors": {"0B.11.01": "Top", "0B.11.03": "Left", "0B.11.04": "Right"}}
     assert result["options"] == {"poll_interval": 30}
     entry = result["result"]
@@ -130,7 +130,7 @@ async def test_config_flow_cannot_connect(hass: HomeAssistant) -> None:
     async def fail():
         raise OSError("nope")
 
-    with patch("custom_components.somfy_sdn.pysomfysdn.bus.serialx_opener", return_value=fail):
+    with patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.serialx_opener", return_value=fail):
         result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"port": PORT})
     assert result["errors"] == {"base": "cannot_connect"}
@@ -178,7 +178,7 @@ async def test_entities_presets_and_covers(hass: HomeAssistant, sim) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get("cover.masking_left").attributes["current_position"] == 85
 
-    await hass.services.async_call("button", "press", {"entity_id": "button.somfy_sdn_stop_all"}, blocking=True)
+    await hass.services.async_call("button", "press", {"entity_id": "button.somfy_sdn_rs485_stop_all"}, blocking=True)
     assert all(m.received[-3].msg == 0x02 or any(f.msg == 0x02 for f in m.received) for m in sim.motors.values())
 
     # IP not stored in motor -> NACK surfaces as an error
@@ -572,7 +572,7 @@ async def test_limits(hass: HomeAssistant, sim) -> None:
 async def test_motor_settings_entities(hass: HomeAssistant, sim) -> None:
     from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-    from custom_components.somfy_sdn.pysomfysdn import protocol as sdn
+    from custom_components.somfy_sdn_rs485.pysomfysdn import protocol as sdn
 
     entry = await _setup(hass)
     top = sdn.parse_address("0B.11.01")

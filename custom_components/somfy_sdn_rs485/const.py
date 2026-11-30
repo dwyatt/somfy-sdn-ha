@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-DOMAIN = "somfy_sdn"
+DOMAIN = "somfy_sdn_rs485"
 
 CONF_PORT = "port"
 CONF_MOTORS = "motors"  # entry data: {address: name}; preset-group data: [address, ...]
@@ -18,7 +18,7 @@ GROUP_MODE_UNICAST = "unicast"
 GROUP_MODE_BROADCAST = "broadcast"
 GROUP_MODE_MULTICAST = "multicast"  # an SDN group address written into each member motor
 
-DEFAULT_TITLE = "Somfy SDN"
+DEFAULT_TITLE = "Somfy SDN RS485"
 DEFAULT_PRESETS = "1: Preset 1\n2: Preset 2\n3: Preset 3\n4: Preset 4"
 DEFAULT_POLL_INTERVAL = 30
 FAST_POLL = timedelta(seconds=1)

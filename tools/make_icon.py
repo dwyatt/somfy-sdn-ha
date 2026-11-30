@@ -1,4 +1,4 @@
-"""Generate the integration's brand icons (custom_components/somfy_sdn/brand/).
+"""Generate the integration's brand icons (custom_components/somfy_sdn_rs485/brand/).
 
 Three roller shades lowered to different heights, each headrail wired up to a shared bus line:
 motorized shades on one SDN (RS485) bus. Deliberately generic: no Somfy logo or brand marks.
@@ -94,7 +94,7 @@ def render(theme: dict[str, str], size: int) -> Image.Image:
 
 def main() -> None:
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-        Path(__file__).resolve().parent.parent / "custom_components" / "somfy_sdn" / "brand"
+        Path(__file__).resolve().parent.parent / "custom_components" / "somfy_sdn_rs485" / "brand"
     )
     out.mkdir(parents=True, exist_ok=True)
     for name, theme in THEMES.items():

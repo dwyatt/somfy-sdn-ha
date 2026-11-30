@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag like v0.3.0 (stable) or v0.3.0b1 / v0.3.0rc1 (pre-release).
-# The tag must match "version" in custom_components/somfy_sdn/manifest.json.
+# The tag must match "version" in custom_components/somfy_sdn_rs485/manifest.json.
 on:
   push:
     tags: ["v*"]
@@ -19,7 +19,7 @@ jobs:
         id: version
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          manifest=$(jq -r .version custom_components/somfy_sdn/manifest.json)
+          manifest=$(jq -r .version custom_components/somfy_sdn_rs485/manifest.json)
           if [ "$tag" != "$manifest" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match manifest version $manifest"
             exit 1

@@ -1,7 +1,7 @@
 move_to_ip:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: cover
   fields:
     ip:
@@ -16,7 +16,7 @@ move_to_ip:
 move_to_pulses:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: cover
   fields:
     pulses:
@@ -31,7 +31,7 @@ move_to_pulses:
 jog:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: cover
   fields:
     pulses:
@@ -46,7 +46,7 @@ jog:
 set_ip:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: cover
   fields:
     ip:
@@ -79,7 +79,7 @@ set_ip:
 save_preset:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: select
   fields:
     preset:
@@ -98,7 +98,7 @@ save_preset:
 set_limit:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: cover
   fields:
     limit:
@@ -129,7 +129,7 @@ set_limit:
 limit_jog:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: cover
   fields:
     pulses:
@@ -144,5 +144,5 @@ limit_jog:
 read_settings:
   target:
     entity:
-      integration: somfy_sdn
+      integration: somfy_sdn_rs485
       domain: cover

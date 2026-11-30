@@ -2,10 +2,10 @@ import asyncio
 
 import pytest
 
-from custom_components.somfy_sdn.pysomfysdn import protocol as sdn
-from custom_components.somfy_sdn.pysomfysdn.bus import SdnBus, SdnNack, SdnTimeout
-from custom_components.somfy_sdn.pysomfysdn.protocol import Frame, Msg, MoveTo
-from custom_components.somfy_sdn.pysomfysdn.testing import SimBus, default_motors
+from custom_components.somfy_sdn_rs485.pysomfysdn import protocol as sdn
+from custom_components.somfy_sdn_rs485.pysomfysdn.bus import SdnBus, SdnNack, SdnTimeout
+from custom_components.somfy_sdn_rs485.pysomfysdn.protocol import Frame, Msg, MoveTo
+from custom_components.somfy_sdn_rs485.pysomfysdn.testing import SimBus, default_motors
 
 
 def test_address_order_matches_somfy_guide():
