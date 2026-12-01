@@ -32,6 +32,7 @@ from .const import (
     GROUP_MODE_BROADCAST,
     GROUP_MODE_MULTICAST,
     GROUP_SETTLE,
+    IP_MATCH_TOLERANCE,
     IP_MODE_CURRENT,
     IP_MODE_DELETE,
     IP_MODE_PERCENT,
@@ -141,6 +142,8 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         self.labels: dict[str, str] = {}
         # Per-motor jog step in pulses (owned by the "Jog step" number entities)
         self.jog_steps: dict[str, int] = {}
+        # Preset IP last selected per preset group (tie-break when presets share positions)
+        self._last_group_ip: dict[str, int] = {}
 
     # ------------------------------------------------------------------ polling
 
@@ -298,6 +301,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
 
     async def async_move_group_to_ip(self, group_id: str, ip: int) -> None:
         group = self.groups[group_id]
+        self._last_group_ip[group_id] = ip
         await self._command(
             group.motors,
             Msg.CTRL_MOVETO,
@@ -574,13 +578,29 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
     # ------------------------------------------------------------------ derived state
 
     def current_group_ip(self, group_id: str) -> int | None:
-        """IP index every motor in the group is parked at, if they agree."""
+        """The preset IP every motor in the group is parked at, or None.
+
+        Matched on positions against each motor's stored IPs: when several IPs share a pulse count the
+        motor reports only the lowest of them, so its reported IP can't tell them apart. If several of
+        the group's presets match, the one last selected for this group wins, else the lowest.
+        """
         if not self.data:
             return None
-        states = [self.data.get(m.address) for m in self.groups[group_id].motors]
-        if not states or any(s is None or not s.available or s.ip is None for s in states):
+        group = self.groups[group_id]
+        states = {m.address: self.data.get(m.address) for m in group.motors}
+        if not states or any(s is None or not s.available for s in states.values()):
             return None
-        if any(s.status and s.status.running for s in states):
+        if any(s.status and s.status.running for s in states.values()):
             return None
-        ips = {s.ip for s in states}
-        return ips.pop() if len(ips) == 1 else None
+
+        def at(address: str, state: MotorState, ip: int) -> bool:
+            stored = self.ip_table.get(address, {}).get(ip)
+            if stored is None or state.pulses is None:
+                return state.ip == ip  # IP table not read yet: trust the motor's report
+            return stored.is_set and abs(state.pulses - stored.pulses) <= IP_MATCH_TOLERANCE
+
+        matches = [ip for ip in sorted(group.presets) if all(at(a, s, ip) for a, s in states.items())]
+        if not matches:
+            return None
+        last = self._last_group_ip.get(group_id)
+        return last if last in matches else matches[0]

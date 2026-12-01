@@ -454,6 +454,56 @@ async def test_missed_broadcast_stop_is_resent(hass: HomeAssistant, sim) -> None
     assert all(m.target is None for m in sim.motors.values())
 
 
+async def _setup_pair(hass: HomeAssistant, sim, top_ips: dict[int, int], left_ips: dict[int, int]):
+    """A preset group of Masking Top + Masking Left with the given stored IPs (pulses)."""
+    _sim(sim, "0B.11.01").ips = dict(top_ips)
+    _sim(sim, "0B.11.03").ips = dict(left_ips)
+    await _setup(hass, [_group("Pair", ["0B.11.01", "0B.11.03"])])
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_preset_state_with_shared_positions(hass: HomeAssistant, sim) -> None:
+    # Top doesn't move between Full and 4:3 (IP1 and IP3 both at 0); Left does.
+    await _setup_pair(hass, sim, {1: 0, 2: 600, 3: 0}, {1: 0, 2: 1200, 3: 450})
+    await _select(hass, "select.pair_preset", "4:3")
+    await _tick(hass, sim, 6)
+    # The motor reports only the lowest IP at a shared position...
+    assert hass.states.get("cover.masking_top").attributes["intermediate_position"] == 1
+    # ...but the group still knows it is at 4:3
+    assert hass.states.get("select.pair_preset").state == "4:3"
+    assert hass.states.get("select.pair_preset").attributes["intermediate_position"] == 3
+
+    await _select(hass, "select.pair_preset", "Full")
+    await _tick(hass, sim, 6)
+    assert hass.states.get("select.pair_preset").state == "Full"
+
+    # A member that is off its stored position: unknown
+    await hass.services.async_call(DOMAIN, "move_to_pulses", {"entity_id": "cover.masking_left", "pulses": 10},
+                                   blocking=True)
+    await _tick(hass, sim, 6)
+    assert hass.states.get("select.pair_preset").state == "unknown"
+
+
+async def test_preset_state_identical_presets_prefers_last_selected(hass: HomeAssistant, sim) -> None:
+    # Scope 2.39 (IP2) and 4:3 (IP3) are the same positions on every motor
+    await _setup_pair(hass, sim, {1: 0, 2: 600, 3: 600}, {1: 0, 2: 1200, 3: 1200})
+    await _select(hass, "select.pair_preset", "4:3")
+    await _tick(hass, sim, 6)
+    assert hass.states.get("select.pair_preset").state == "4:3"
+    await _select(hass, "select.pair_preset", "Scope 2.39")
+    await _tick(hass, sim)
+    assert hass.states.get("select.pair_preset").state == "Scope 2.39"
+
+
+async def test_preset_state_after_moving_outside_ha(hass: HomeAssistant, sim) -> None:
+    # Nothing selected in HA: motors parked at their IP2 positions (e.g. by a keypad) read as IP2
+    await _setup_pair(hass, sim, {1: 0, 2: 600, 3: 0}, {1: 0, 2: 1200, 3: 450})
+    _sim(sim, "0B.11.01").pos = 600
+    _sim(sim, "0B.11.03").pos = 1200
+    await _tick(hass, sim, 31)  # next regular poll
+    assert hass.states.get("select.pair_preset").state == "Scope 2.39"
+
+
 async def _tick(hass: HomeAssistant, sim, seconds: float = 2) -> None:
     sim.step_all(100000)
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))

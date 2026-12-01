@@ -46,7 +46,7 @@ Positions are encoder pulses counted from the up limit (0), increasing downward.
     direction ADDR [standard|reversed --yes]
                                      show or set the motor direction (swaps limits, mirrors IPs)
 
-  Groups (experimental: not yet confirmed on Sonesse 30 hardware)
+  Groups (SDN group addresses, 01.01.xx)
     groups ADDR                      group addresses in slots 1-16
     set-group ADDR SLOT 01.01.xx|none
                                      put the motor in a group (or clear the slot)

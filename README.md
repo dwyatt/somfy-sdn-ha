@@ -166,7 +166,7 @@ sdn> q
 
 ### Motor settings and groups in the CLI
 
-`info`, `wink`, `set-label`, `speed` and `direction` have been confirmed on Sonesse 30 motors. The SDN group commands are still **experimental**: they use messages from the [`ccutrer/somfy_sdn`](https://github.com/ccutrer/somfy_sdn) library that haven't been tried on Sonesse 30 hardware yet. If a motor answers `NACK: unknown message`, it doesn't support that command.
+`info`, `wink`, `set-label`, `speed`, `direction` and the SDN group commands have been confirmed on Sonesse 30 motors. They use messages from the [`ccutrer/somfy_sdn`](https://github.com/ccutrer/somfy_sdn) library. On other motor models, a `NACK: unknown message` reply means the motor doesn't support that command.
 
 ```bash
 python3 tools/sdn_cli.py "$URL" info 0B.11.01               # firmware versions and serial number
@@ -176,14 +176,14 @@ python3 tools/sdn_cli.py "$URL" speed 0B.11.01              # show rolling and s
 python3 tools/sdn_cli.py "$URL" speed 0B.11.01 --speed 20   # rolling speed, both directions
 python3 tools/sdn_cli.py "$URL" speed 0B.11.01 --slow 10    # change only the speeds given
 python3 tools/sdn_cli.py "$URL" direction 0B.11.01          # standard or reversed
-python3 tools/sdn_cli.py "$URL" groups 0B.11.01             # SDN group addresses in slots 1-16 (experimental)
+python3 tools/sdn_cli.py "$URL" groups 0B.11.01             # SDN group addresses in slots 1-16
 python3 tools/sdn_cli.py "$URL" set-group 0B.11.01 1 01.01.20   # or "none" to clear the slot
 python3 tools/sdn_cli.py "$URL" clear-groups 0B.11.01 --yes # empty all 16 slots (keypad groups too)
 python3 tools/sdn_cli.py "$URL" group-ip 01.01.20 2         # every motor in the SDN group to IP2
 python3 tools/sdn_cli.py "$URL" group-stop 01.01.20
 ```
 
-- SDN groups (experimental) are stored in the motors and are separate from the integration's preset groups. Their addresses have the form `01.01.xx`. A group command reaches only the motors in that group and gets no acknowledgement, so check positions with `status` afterwards.
+- SDN groups are stored in the motors and are separate from the integration's preset groups (though an *SDN group* preset group uses one). Their addresses have the form `01.01.xx`. A group command is sent with the group address as the frame's source and `00.00.00` as its destination, as SDN requires. It reaches only the motors in that group and gets no acknowledgement, so check positions with `status` afterwards.
 - The Sonesse 30 has one rolling speed for both directions, plus a separate slow speed. The protocol has separate up and down speed fields, but the motor uses the up value for both directions and ignores the down value.
 - `direction ... reversed --yes` changes which way the motor turns. It keeps the speeds, limits and IPs, but swaps the up and down limits and mirrors each IP across the travel. For example, with limits 0/1000, an IP at 750 pulses becomes 250. The CLI asks for `--yes` and prints the limits and IPs afterwards.
 - `clear-groups` empties every slot, including ones set by Home Assistant's *SDN group* presets. Saving such a preset group again writes its address back; switch the group to *Unicast* to remove it for good.
@@ -220,7 +220,7 @@ A preset group is a set of motors that move to the same intermediate position to
 
 - **Name**: the group's device name. A new group's select is `select.<name>_preset`.
 - **Motors**: the motors in the group. A motor can be in any number of groups.
-- **Presets**: one per line, as `IP index: name`, for example `2: Scope 2.39:1`. The index is the IP (1–16) stored in each motor. Each motor needs that IP set, at whatever position suits that motor.
+- **Presets**: one per line, as `IP index: name`, for example `2: Scope 2.39:1`. The index is the IP (1–16) stored in each motor. Each motor needs that IP set, at whatever position suits that motor. Several IPs may share a position on a motor (a panel that doesn't move between two presets). The **Preset** select shows a preset when every motor in the group is within 2 pulses of that preset's stored position; if several presets match, it shows the one last selected. (A motor itself reports only the lowest IP at a shared position, which is what its cover's `intermediate_position` shows.)
 - **Preset start mode**:
   - *Unicast* (default) commands each motor in turn and reports a refusal, for example an IP that isn't set.
   - *SDN group* starts only the group's motors at exactly the same moment. When you save the group, Home Assistant picks an unused SDN group address (`01.01.xx`) and writes it into a free group slot of each member (and removes it from motors you take out of the group). Selecting a preset then sends one frame to that address. Each motor has 16 group slots; saving fails if a member has none free.
@@ -387,7 +387,8 @@ To use it from another Python script, load it the way [`tools/sdn_cli.py`](tools
   | `GET/POST_NODE_APP_VERSION` | 0x74/0x75 | reference u24, index letter, index number, profile |
   | `GET/POST_NODE_STACK_VERSION` | 0x70/0x71 | same as app version |
   | `GET/POST_NODE_SERIAL_NUMBER` | 0x4C/0x6C | ASCII |
-  | `SET/GET/POST_GROUP_ADDR` | 0x51/0x41/0x61 | slot (0–15 on the wire), group address `01.01.xx` LSB first (00.00.00 = empty). **Experimental**: CLI only, not yet confirmed on Sonesse 30 hardware |
+  | `SET/GET/POST_GROUP_ADDR` | 0x51/0x41/0x61 | slot (0–15 on the wire), group address `01.01.xx` LSB first (00.00.00 = empty). Used by the CLI and the *SDN group* preset mode |
+  | Group control (any `CTRL_*`) | | header src = group address `01.01.xx`, dest = `00.00.00`, no ACK requested. Motors ignore a group address in dest |
   | `ACK` / `NACK` | 0x7F / 0x6F | NACK: error code |
 
 Sources: Somfy *SDN Integration Guide* (DOC155888), the *Sonesse 30 RS485 Installation Instructions* (ref. 5057808: SET_MOTOR_LIMITS / SET_MOTOR_IP / CTRL_MOVEOF function tables, up limit = 0 pulses, 100 ms message spacing), and the open-source [`ccutrer/somfy_sdn`](https://github.com/ccutrer/somfy_sdn) library. Its `lib/sdn/message/*.rb` files are the only source for the speed, direction, label-write, version, serial and group messages. The Sonesse 30 notes come from testing on real motors.

@@ -426,7 +426,7 @@ def parse_label(data: bytes) -> str:
     return data.decode("ascii", errors="replace").strip(" \x00")
 
 
-# ------------------------------------------------- motor settings (from ccutrer/somfy_sdn; experimental)
+# ------------------------- motor settings and groups (from ccutrer/somfy_sdn; confirmed on Sonesse 30)
 
 LABEL_LEN = 16
 GROUP_SLOTS = 16

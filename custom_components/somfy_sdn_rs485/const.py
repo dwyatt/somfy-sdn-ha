@@ -24,6 +24,7 @@ DEFAULT_POLL_INTERVAL = 30
 FAST_POLL = timedelta(seconds=1)
 FAST_POLL_DURATION = 45.0  # seconds of fast polling after a command (shade travel time + margin)
 GROUP_SETTLE = 0.5  # seconds after a group/broadcast frame before checking which motors acted on it
+IP_MATCH_TOLERANCE = 2  # pulses: a parked motor counts as "at" a stored IP within this distance
 
 DEFAULT_JOG_STEP = 50  # pulses
 
