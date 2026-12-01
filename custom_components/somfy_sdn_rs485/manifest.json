@@ -19,5 +19,5 @@
   "requirements": [
     "serialx>=1.2.0"
   ],
-  "version": "0.6.0b3"
+  "version": "0.6.0b4"
 }

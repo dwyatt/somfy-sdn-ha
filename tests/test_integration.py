@@ -548,6 +548,46 @@ async def test_just_commanded_preset_shown_before_motors_report(hass: HomeAssist
         assert coordinator.current_group_ip(_group_id(hass.config_entries.async_entries(DOMAIN)[0], "Pair")) == 3
 
 
+async def _setup_multicast_pair(hass: HomeAssistant, sim, top_ips: dict[int, int], left_ips: dict[int, int]):
+    """An SDN group (multicast) preset group of Masking Top + Masking Left, address 01.01.01."""
+    group_addr = bytes((1, 1, 1))
+    for addr, ips in (("0B.11.01", top_ips), ("0B.11.03", left_ips)):
+        _sim(sim, addr).ips = dict(ips)
+        _sim(sim, addr).groups = {1: group_addr}
+    group = _group("Pair", ["0B.11.01", "0B.11.03"], mode="multicast")
+    group["data"]["group_address"] = "01.01.01"
+    entry = await _setup(hass, [group])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return entry
+
+
+async def test_group_check_motor_already_at_shared_position(hass: HomeAssistant, sim, caplog) -> None:
+    # Top's IP3 is at 0, like IP1, and Top is parked there: it doesn't move and reports IP1
+    await _setup_multicast_pair(hass, sim, {1: 0, 2: 600, 3: 0}, {1: 0, 2: 1200, 3: 2400})
+    sim.tx_log.clear()
+    await _select(hass, "select.pair_preset", "4:3")
+    assert _moves(sim) == ["010101"]  # no direct resend to Top
+    assert "did not act" not in caplog.text
+
+
+async def test_group_check_short_move_already_finished(hass: HomeAssistant, sim, caplog) -> None:
+    # Top's IP3 shares IP2's position; its short move is over before the check, and it reports IP2
+    entry = await _setup_multicast_pair(hass, sim, {1: 0, 2: 100, 3: 100}, {1: 0, 2: 1200, 3: 2400})
+    coordinator = entry.runtime_data
+    read = coordinator._read_status_position
+
+    async def after_travel(motor):
+        sim.motors[motor.addr].step(100000)  # this motor has finished by the time it is checked
+        return await read(motor)
+
+    sim.tx_log.clear()
+    with patch.object(coordinator, "_read_status_position", after_travel):
+        await _select(hass, "select.pair_preset", "4:3")
+    assert _moves(sim) == ["010101"]
+    assert "did not act" not in caplog.text
+    assert _sim(sim, "0B.11.01").pos == 100
+
+
 async def test_preset_state_after_moving_outside_ha(hass: HomeAssistant, sim) -> None:
     # Nothing selected in HA: motors parked at their IP2 positions (e.g. by a keypad) read as IP2
     await _setup_pair(hass, sim, {1: 0, 2: 600, 3: 0}, {1: 0, 2: 1200, 3: 450})

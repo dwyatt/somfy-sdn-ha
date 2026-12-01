@@ -202,6 +202,16 @@ Beta builds are published from the `develop` branch as GitHub **pre-releases** (
 
 Turn the switch off to go back to stable releases only.
 
+#### Getting a new release right away
+
+HACS checks custom repositories for new releases every few hours. To pick one up immediately:
+
+1. Make sure the release exists: the tag is pushed (`git push origin v0.6.0b3`, for example) and [the release workflow](.github/workflows/release.yml) has finished. HACS installs GitHub releases, not plain commits.
+2. In **HACS**, open *Somfy SDN RS485*, then **⋮ → Update information**. Or run the action `homeassistant.update_entity` on the repository's HACS update entity (search "Somfy SDN RS485" under **Settings → Devices & services → Entities** for its exact ID).
+3. Install the update from **Settings → Updates** (betas appear only with the **Pre-release** switch on), then **restart Home Assistant**: a custom integration's code loads only at startup.
+
+If it still doesn't appear, check the repository's **Releases** page on GitHub (the release may still be building), wait a minute, and run **Update information** again.
+
 To cut a release, set `version` in `manifest.json` (e.g. `0.4.0b1` for a beta, `0.4.0` for stable), commit, then tag and push (`git tag v0.4.0b1 && git push origin v0.4.0b1`). [The release workflow](.github/workflows/release.yml) checks that the tag matches the manifest and creates the GitHub release. Tags ending in `aN`, `bN` or `rcN` are marked pre-release.
 
 ### Set up

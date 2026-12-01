@@ -222,14 +222,14 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         *,
         broadcast: bool = False,
         multicast: bytes | None = None,
-        done: Callable[[sdn.Status, sdn.Position], bool] | None = None,
+        done: Callable[[Motor, sdn.Status, sdn.Position], bool] | None = None,
         pending: tuple[str, int] | None = None,
         boost: bool = True,
     ) -> None:
         """Send ``msg`` to ``motors``: one group/broadcast frame if asked for, else one ACKed frame each.
 
         A group or broadcast frame gets no ACK. With ``done``, each motor is polled shortly afterwards and
-        ``done(status, position)`` says whether it acted on the frame; any that didn't (or didn't answer)
+        ``done(motor, status, position)`` says whether it acted on the frame; any that didn't (or didn't answer)
         get the command directly, ACKed, so they still act and a refusal is reported.
 
         Any command to a motor ends the preset moves in progress for the groups it belongs to;
@@ -275,7 +275,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         motors: list[Motor],
         msg: Msg,
         data: bytes,
-        done: Callable[[sdn.Status, sdn.Position], bool],
+        done: Callable[[Motor, sdn.Status, sdn.Position], bool],
         via: str,
         errors: list[str],
     ) -> None:
@@ -283,7 +283,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         await asyncio.sleep(GROUP_SETTLE)
         for motor in motors:
             try:
-                acted = done(*await self._read_status_position(motor))
+                acted = done(motor, *await self._read_status_position(motor))
             except (SdnError, ValueError):
                 acted = False
             if acted:
@@ -320,7 +320,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             Msg.CTRL_STOP,
             sdn.STOP_DATA,
             broadcast=broadcast,
-            done=lambda status, _pos: not status.running,
+            done=lambda _motor, status, _pos: not status.running,
         )
 
     async def async_move_group_to_ip(self, group_id: str, ip: int) -> None:
@@ -332,8 +332,9 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             sdn.moveto_data(MoveTo.IP, ip),
             broadcast=group.broadcast,
             multicast=group.group_address,
-            # Heard the frame: started moving, or was already parked at that IP.
-            done=lambda status, pos: status.running or pos.ip == ip,
+            # Heard the frame: moving, or already at that IP's position (checked on position: a motor at a
+            # position shared by several IPs reports only the lowest of them).
+            done=lambda motor, status, pos: status.running or self._at_ip(motor.address, pos.pulses, pos.ip, ip),
             pending=(group_id, ip),
         )
 
@@ -626,17 +627,25 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             return pending[0]
         return self._match_group_ip(group_id, states)
 
+    def _at_ip(self, address: str, pulses: int | None, reported_ip: int | None, ip: int) -> bool:
+        """Whether a motor at ``pulses`` is at its stored IP ``ip``.
+
+        Judged on position: at a position shared by several IPs the motor reports only the lowest. Falls
+        back to the motor's report until its IP table has been read.
+        """
+        stored = self.ip_table.get(address, {}).get(ip)
+        if stored is None or pulses is None:
+            return reported_ip == ip
+        return stored.is_set and abs(pulses - stored.pulses) <= IP_MATCH_TOLERANCE
+
     def _match_group_ip(self, group_id: str, states: dict[str, MotorState]) -> int | None:
         """The group preset whose stored positions every (stopped) motor is at, or None."""
         group = self.groups[group_id]
-
-        def at(address: str, state: MotorState, ip: int) -> bool:
-            stored = self.ip_table.get(address, {}).get(ip)
-            if stored is None or state.pulses is None:
-                return state.ip == ip  # IP table not read yet: trust the motor's report
-            return stored.is_set and abs(state.pulses - stored.pulses) <= IP_MATCH_TOLERANCE
-
-        matches = [ip for ip in sorted(group.presets) if all(at(a, s, ip) for a, s in states.items())]
+        matches = [
+            ip
+            for ip in sorted(group.presets)
+            if all(self._at_ip(a, s.pulses, s.ip, ip) for a, s in states.items())
+        ]
         if not matches:
             return None
         last = self._last_group_ip.get(group_id)
