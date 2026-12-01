@@ -249,8 +249,10 @@ class SimBus:
                 continue
             if f.dest == BROADCAST:
                 targets = list(self.motors.values())
-            elif sdn.is_group_address(f.dest):
-                targets = [m for m in self.motors.values() if f.dest in m.groups.values()]
+            elif sdn.is_group_address(f.src) and f.dest == sdn.NO_ADDRESS:
+                # A group command: group address in the source. Like the hardware, a group address in
+                # the destination reaches nobody (falls through to the unicast lookup below).
+                targets = [m for m in self.motors.values() if f.src in m.groups.values()]
             else:
                 targets = [self.motors.get(f.dest)]
             for i, m in enumerate(t for t in targets if t):

@@ -29,6 +29,7 @@ ACK_FLAG = 0x80
 
 CONTROLLER_NODE_TYPE = 0x00
 BROADCAST = b"\xff\xff\xff"
+NO_ADDRESS = b"\x00\x00\x00"  # destination of a group command (the group address goes in the source)
 DEFAULT_CONTROLLER_ADDRESS = b"\x00\x00\x01"
 
 IP_NONE = 0xFF
@@ -213,8 +214,12 @@ class Frame:
             name = Msg(self.msg).name
         except ValueError:
             name = f"0x{self.msg:02X}"
+        if is_group_address(self.src) and self.dest == NO_ADDRESS:
+            route = f"group {format_address(self.src)}"
+        else:
+            route = f"{format_address(self.src)} -> {format_address(self.dest)}"
         return (
-            f"{name} {format_address(self.src)} -> {format_address(self.dest)}"
+            f"{name} {route}"
             f" type=0x{self.node_type:02X} data={self.data.hex(' ') or '-'}"
             f"{' (ack)' if self.ack_requested else ''}"
         )

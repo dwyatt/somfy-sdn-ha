@@ -350,7 +350,8 @@ async def test_sdn_group_mode(hass: HomeAssistant, sim) -> None:
     await hass.services.async_call("select", "select_option", {"entity_id": "select.sides_preset", "option": "Narrow"},
                                    blocking=True)
     moves = [f for f in sim.tx_log if f.msg == 0x03]
-    assert len(moves) == 1 and moves[0].dest == group
+    # SDN group commands carry the group as the source, with destination 00.00.00
+    assert len(moves) == 1 and (moves[0].src, moves[0].dest) == (group, b"\x00\x00\x00")
     assert [_sim(sim, a).target is not None for a in MOTORS] == [True, False, True, False]
     await _tick(hass, sim)
     assert hass.states.get("select.sides_preset").state == "Narrow"
@@ -383,8 +384,13 @@ async def test_sdn_group_no_free_slot(hass: HomeAssistant, sim) -> None:
     assert not _sim(sim, "0B.11.01").groups  # nothing half-written
 
 
+def _target(frame) -> str:
+    """Who a frame is for: the group (sent as the source, to 00.00.00) or the destination."""
+    return (frame.src if frame.dest == b"\x00\x00\x00" else frame.dest).hex()
+
+
 def _moves(sim) -> list[str]:
-    return [f.dest.hex() for f in sim.tx_log if f.msg == 0x03]
+    return [_target(f) for f in sim.tx_log if f.msg == 0x03]
 
 
 async def _select(hass: HomeAssistant, entity_id: str, option: str) -> None:

@@ -15,11 +15,13 @@ from .protocol import (
         CONTROLLER_NODE_TYPE,
         DEFAULT_CONTROLLER_ADDRESS,
         NACK_CODES,
+        NO_ADDRESS,
         Frame,
         FrameDecoder,
         Msg,
         encode,
         format_address,
+        is_group_address,
     )
 
 _LOGGER = logging.getLogger(__name__)
@@ -183,9 +185,14 @@ class SdnBus:
         self._quiet_at = time.monotonic() + len(wire) * BYTE_TIME + T_REQ
 
     def _frame(self, dest: bytes, msg: int, data: bytes = b"", ack: bool = False) -> Frame:
+        src = self.controller
+        if is_group_address(dest):
+            # SDN group commands carry the group address as the SOURCE, with destination 00.00.00;
+            # motors ignore a group address in the destination (ccutrer/somfy_sdn Message#initialize).
+            src, dest = dest, NO_ADDRESS
         return Frame(
             msg=msg,
-            src=self.controller,
+            src=src,
             dest=dest,
             data=data,
             node_type=CONTROLLER_NODE_TYPE,

@@ -228,8 +228,13 @@ async def test_group_move_reaches_only_members():
     frame = await bus.request(members[0], Msg.GET_GROUP_ADDR, Msg.POST_GROUP_ADDR, sdn.get_group_addr_data(2))
     assert sdn.parse_group_addr(frame.data) == (2, group)
 
+    sim.tx_log.clear()
     await bus.send(group, Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, 3))
     await asyncio.sleep(0.05)
+    # Sent the SDN way: group address as the source, destination 00.00.00, no ACK requested
+    (sent,) = sim.tx_log
+    assert (sent.src, sent.dest, sent.ack_requested) == (group, sdn.NO_ADDRESS, False)
+    assert str(sent).startswith("CTRL_MOVETO group 01.01.20 ")
     sim.step_all(100000)
     for addr, motor in sim.motors.items():
         assert (motor.current_ip() == 3) == (addr in members)
@@ -289,4 +294,27 @@ async def test_cli_clear_groups(capsys):
 
     await cli.execute(bus, args, top, wait=False)
     assert "no groups set" in capsys.readouterr().out
+    await bus.close()
+
+
+def test_group_command_header_bytes():
+    # ccutrer/somfy_sdn serializes a group move with the group in src: 01.01.05 -> FA FE FE on the wire
+    bus = SdnBus("sim://", opener=None)
+    f = bus._frame(sdn.parse_address("01.01.05"), Msg.CTRL_MOVETO, sdn.moveto_data(MoveTo.IP, 2))
+    wire = sdn.encode(f)
+    assert wire[3:6] == bytes.fromhex("FAFEFE")  # src, reversed and inverted
+    assert wire[6:9] == bytes.fromhex("FFFFFF")  # dest 00.00.00, inverted
+    assert sdn.decode(wire) == f
+
+
+@pytest.mark.asyncio
+async def test_group_address_in_destination_reaches_nobody():
+    sim, bus = await _bus()
+    group = sdn.parse_address("01.01.20")
+    top = sdn.parse_address("0B.11.01")
+    await bus.command(top, Msg.SET_GROUP_ADDR, sdn.group_addr_data(1, group))
+    # The old, wrong form (group in dest, controller in src) is ignored, like on the Sonesse 30
+    await bus._write(Frame(msg=Msg.CTRL_MOVETO, src=bus.controller, dest=group, data=sdn.moveto_data(MoveTo.IP, 3)))
+    await asyncio.sleep(0.05)
+    assert sim.motors[top].target is None
     await bus.close()
