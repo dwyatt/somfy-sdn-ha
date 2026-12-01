@@ -61,12 +61,13 @@ from .pysomfysdn.protocol import Msg
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_GROUP_NAME = "All motors"
+DISCOVERY_WINDOW = 1.5  # seconds to gather replies to the broadcast address scan
 
 
 async def discover_on_bus(bus: SdnBus) -> dict[str, str]:
     """Broadcast GET_NODE_ADDR on an open bus and return {address: label}."""
     found: dict[str, str] = {}
-    replies = await bus.collect(Msg.GET_NODE_ADDR, Msg.POST_NODE_ADDR, window=1.5)
+    replies = await bus.collect(Msg.GET_NODE_ADDR, Msg.POST_NODE_ADDR, window=DISCOVERY_WINDOW)
     for frame in sorted(replies, key=lambda f: f.src):
         addr = sdn.format_address(frame.src)
         try:

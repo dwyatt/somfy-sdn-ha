@@ -225,7 +225,7 @@ class SdnBus:
         reply: Msg,
         data: bytes = b"",
         *,
-        timeout: float = UNICAST_TIMEOUT,
+        timeout: float | None = None,
         retries: int = 2,
     ) -> Frame:
         """Send a GET to one motor and return its POST reply."""
@@ -234,7 +234,7 @@ class SdnBus:
         def match(f: Frame) -> bool:
             return f.src == dest and f.msg in (reply, Msg.NACK)
 
-        result = await self._transact(frame, match, timeout, retries)
+        result = await self._transact(frame, match, UNICAST_TIMEOUT if timeout is None else timeout, retries)
         if result.msg == Msg.NACK:
             raise SdnNack(dest, result.data[0] if result.data else 0)
         return result
@@ -245,7 +245,7 @@ class SdnBus:
         msg: Msg,
         data: bytes = b"",
         *,
-        timeout: float = UNICAST_TIMEOUT,
+        timeout: float | None = None,
         retries: int = 2,
     ) -> None:
         """Send a control/SET message to one motor with ACK requested."""
@@ -254,7 +254,7 @@ class SdnBus:
         def match(f: Frame) -> bool:
             return f.src == dest and f.msg in (Msg.ACK, Msg.NACK)
 
-        result = await self._transact(frame, match, timeout, retries)
+        result = await self._transact(frame, match, UNICAST_TIMEOUT if timeout is None else timeout, retries)
         if result.msg == Msg.NACK:
             raise SdnNack(dest, result.data[0] if result.data else 0)
 

@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import patch
 
 import pytest
 
@@ -51,6 +52,19 @@ def test_bad_checksum_rejected():
     wire = bytearray(sdn.encode(Frame(msg=Msg.ACK, src=b"\x01\x02\x03", dest=b"\x00\x00\x01")))
     wire[-1] ^= 0x01
     assert sdn.FrameDecoder().feed(bytes(wire)) == []
+
+
+@pytest.fixture(autouse=True)
+def fast_bus(request):
+    """No real 4800-baud wire time or 100 ms gaps, except where a test checks the pacing itself."""
+    if request.node.name == "test_spacing_between_frames":
+        yield
+        return
+    with (
+        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.T_REQ", 0),
+        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.BYTE_TIME", 0),
+    ):
+        yield
 
 
 async def _bus(noise=False):

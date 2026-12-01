@@ -559,6 +559,9 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             for get, post, parse, cache in reads:
                 try:
                     cache[motor.address] = parse((await self.bus.request(motor.addr, get, post)).data)
+                except SdnTimeout as err:
+                    _LOGGER.debug("%s is not answering, skipping its settings: %s", motor.address, err)
+                    break  # each timeout holds the bus for ~1.4 s: don't spend more on a silent motor
                 except (SdnError, ValueError) as err:
                     _LOGGER.debug("Could not read %s of %s: %s", get.name, motor.address, err)
         self.async_update_listeners()
@@ -590,6 +593,9 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
                 self.limits[motor.address] = sdn.parse_limits(
                     (await self.bus.request(motor.addr, Msg.GET_MOTOR_LIMITS, Msg.POST_MOTOR_LIMITS)).data
                 )
+            except SdnTimeout as err:
+                _LOGGER.debug("%s is not answering, skipping its limits and IPs: %s", motor.address, err)
+                continue  # each timeout holds the bus for ~1.4 s: don't spend 16 more on a silent motor
             except (SdnError, ValueError) as err:
                 _LOGGER.debug("Could not read limits of %s: %s", motor.address, err)
             table = self.ip_table.setdefault(motor.address, {})
@@ -597,6 +603,9 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
                 try:
                     frame = await self.bus.request(motor.addr, Msg.GET_MOTOR_IP, Msg.POST_MOTOR_IP, bytes([idx]))
                     table[idx] = sdn.parse_motor_ip(frame.data)
+                except SdnTimeout as err:
+                    _LOGGER.debug("%s stopped answering at IP%s: %s", motor.address, idx, err)
+                    break
                 except (SdnError, ValueError) as err:
                     _LOGGER.debug("Could not read IP%s of %s: %s", idx, motor.address, err)
             self.async_update_listeners()

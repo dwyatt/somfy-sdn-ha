@@ -26,7 +26,11 @@ def sim():
     bus = SimBus(default_motors())
     with (
         patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.serialx_opener", return_value=bus.open),
-        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.T_REQ", 0.002),  # keep the suite fast
+        # Keep the suite fast: no 4800-baud wire time, short timeouts for silent motors, short discovery
+        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.T_REQ", 0),
+        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.BYTE_TIME", 0),
+        patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.UNICAST_TIMEOUT", 0.05),
+        patch("custom_components.somfy_sdn_rs485.config_flow.DISCOVERY_WINDOW", 0.05),
         patch("custom_components.somfy_sdn_rs485.coordinator.GROUP_SETTLE", 0),
         # Wall-clock grace before a just-commanded preset gives way to the motors' positions; tests that
         # need it set their own (HA's fake time doesn't advance time.monotonic)
@@ -248,10 +252,15 @@ async def test_reconfigure_keeps_silent_motor(hass: HomeAssistant, sim) -> None:
 
 
 async def test_unavailable_motor(hass: HomeAssistant, sim) -> None:
-    del sim.motors[bytes.fromhex("0B1104")]
+    right = bytes.fromhex("0B1104")
+    del sim.motors[right]
     await _setup(hass)
     assert hass.states.get("cover.masking_right").state == "unavailable"
     assert hass.states.get("cover.masking_top").state == "open"
+    # A silent motor isn't asked for each setting in turn: every unanswered read holds the bus ~1.4 s
+    reads = {f.msg for f in sim.tx_log if f.dest == right}
+    assert 0x25 not in reads  # GET_MOTOR_IP: skipped after the limits read timed out
+    assert len([f for f in sim.tx_log if f.dest == right]) <= 3 * 6  # a few reads, with retries
 
 
 async def test_options_flow(hass: HomeAssistant, sim) -> None:
