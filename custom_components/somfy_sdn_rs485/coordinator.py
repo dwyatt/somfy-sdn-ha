@@ -34,6 +34,7 @@ from .const import (
     GROUP_SETTLE,
     IP_MATCH_TOLERANCE,
     IP_MODE_CURRENT,
+    PENDING_GRACE,
     IP_MODE_DELETE,
     IP_MODE_PERCENT,
     IP_MODE_PULSES,
@@ -144,6 +145,8 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         self.jog_steps: dict[str, int] = {}
         # Preset IP last selected per preset group (tie-break when presets share positions)
         self._last_group_ip: dict[str, int] = {}
+        # Preset move in progress per group: (IP, monotonic time commanded). Shown while it runs.
+        self._pending_group_ip: dict[str, tuple[int, float]] = {}
 
     # ------------------------------------------------------------------ polling
 
@@ -160,11 +163,22 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         if not any(s.available for s in data.values()):
             raise UpdateFailed("No SDN motor answered")
 
+        self._expire_pending(data)
         moving = any(s.status and s.status.running for s in data.values())
         if moving:
             self._fast_until = max(self._fast_until, time.monotonic() + 3)
         self.update_interval = FAST_POLL if time.monotonic() < self._fast_until else self.slow_interval
         return data
+
+    def _expire_pending(self, data: dict[str, MotorState]) -> None:
+        """Forget preset moves whose motors have all stopped (once the motors had time to start)."""
+        now = time.monotonic()
+        for group_id, (_ip, since) in list(self._pending_group_ip.items()):
+            group = self.groups.get(group_id)
+            states = [data.get(m.address) for m in group.motors] if group else []
+            running = any(s and s.status and s.status.running for s in states)
+            if not running and now - since >= PENDING_GRACE:
+                del self._pending_group_ip[group_id]
 
     async def _read_status_position(self, motor: Motor) -> tuple[sdn.Status, sdn.Position]:
         status = sdn.parse_status(
@@ -209,6 +223,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         broadcast: bool = False,
         multicast: bytes | None = None,
         done: Callable[[sdn.Status, sdn.Position], bool] | None = None,
+        pending: tuple[str, int] | None = None,
         boost: bool = True,
     ) -> None:
         """Send ``msg`` to ``motors``: one group/broadcast frame if asked for, else one ACKed frame each.
@@ -216,7 +231,16 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         A group or broadcast frame gets no ACK. With ``done``, each motor is polled shortly afterwards and
         ``done(status, position)`` says whether it acted on the frame; any that didn't (or didn't answer)
         get the command directly, ACKed, so they still act and a refusal is reported.
+
+        Any command to a motor ends the preset moves in progress for the groups it belongs to;
+        ``pending`` (group id, IP) records a new one, shown by that group's Preset select until it ends.
         """
+        touched = set(motors)
+        for group_id, group in self.groups.items():
+            if touched & set(group.motors):
+                self._pending_group_ip.pop(group_id, None)
+        if pending is not None:
+            self._pending_group_ip[pending[0]] = (pending[1], time.monotonic())
         errors: list[str] = []
         try:
             await self.bus.connect()
@@ -310,6 +334,7 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
             multicast=group.group_address,
             # Heard the frame: started moving, or was already parked at that IP.
             done=lambda status, pos: status.running or pos.ip == ip,
+            pending=(group_id, ip),
         )
 
     # ---- SDN group addresses (multicast preset groups)
@@ -583,6 +608,9 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         Matched on positions against each motor's stored IPs: when several IPs share a pulse count the
         motor reports only the lowest of them, so its reported IP can't tell them apart. If several of
         the group's presets match, the one last selected for this group wins, else the lowest.
+
+        While a preset move commanded from here is in progress, that preset is reported: during the
+        travel, and for a short grace period before the motors report running.
         """
         if not self.data:
             return None
@@ -590,8 +618,17 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
         states = {m.address: self.data.get(m.address) for m in group.motors}
         if not states or any(s is None or not s.available for s in states.values()):
             return None
+        pending = self._pending_group_ip.get(group_id)
         if any(s.status and s.status.running for s in states.values()):
-            return None
+            return pending[0] if pending else None
+        if pending and time.monotonic() - pending[1] < PENDING_GRACE:
+            # Just commanded: the motors may not report running yet (still parked at the old preset).
+            return pending[0]
+        return self._match_group_ip(group_id, states)
+
+    def _match_group_ip(self, group_id: str, states: dict[str, MotorState]) -> int | None:
+        """The group preset whose stored positions every (stopped) motor is at, or None."""
+        group = self.groups[group_id]
 
         def at(address: str, state: MotorState, ip: int) -> bool:
             stored = self.ip_table.get(address, {}).get(ip)

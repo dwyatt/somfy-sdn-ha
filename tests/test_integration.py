@@ -28,6 +28,9 @@ def sim():
         patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.serialx_opener", return_value=bus.open),
         patch("custom_components.somfy_sdn_rs485.pysomfysdn.bus.T_REQ", 0.002),  # keep the suite fast
         patch("custom_components.somfy_sdn_rs485.coordinator.GROUP_SETTLE", 0),
+        # Wall-clock grace before a just-commanded preset gives way to the motors' positions; tests that
+        # need it set their own (HA's fake time doesn't advance time.monotonic)
+        patch("custom_components.somfy_sdn_rs485.coordinator.PENDING_GRACE", 0),
     ):
         yield bus
 
@@ -493,6 +496,56 @@ async def test_preset_state_identical_presets_prefers_last_selected(hass: HomeAs
     await _select(hass, "select.pair_preset", "Scope 2.39")
     await _tick(hass, sim)
     assert hass.states.get("select.pair_preset").state == "Scope 2.39"
+
+
+async def _poll_mid_travel(hass: HomeAssistant, sim) -> None:
+    sim.step_all(300)  # partway: still running
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+FAR_IPS = ({1: 0, 2: 600, 3: 1500}, {1: 0, 2: 1200, 3: 2400})
+
+
+async def test_preset_shown_while_moving_to_it(hass: HomeAssistant, sim) -> None:
+    await _setup_pair(hass, sim, *FAR_IPS)
+    await _select(hass, "select.pair_preset", "4:3")
+    await _poll_mid_travel(hass, sim)
+    assert any(m.target is not None for m in sim.motors.values())  # really mid-move
+    assert hass.states.get("select.pair_preset").state == "4:3"  # not "unknown"
+    await _tick(hass, sim, 6)
+    assert hass.states.get("select.pair_preset").state == "4:3"
+
+
+async def test_stopping_a_preset_move_shows_unknown(hass: HomeAssistant, sim) -> None:
+    await _setup_pair(hass, sim, *FAR_IPS)
+    await _select(hass, "select.pair_preset", "4:3")
+    await _poll_mid_travel(hass, sim)
+    await hass.services.async_call("cover", "stop_cover", {"entity_id": "cover.masking_top"}, blocking=True)
+    await _tick(hass, sim, 6)
+    assert hass.states.get("select.pair_preset").state == "unknown"  # top stopped short of IP3
+
+
+async def test_preset_move_that_fails_shows_unknown_after_grace(hass: HomeAssistant, sim) -> None:
+    top_ips, left_ips = FAR_IPS
+    await _setup_pair(hass, sim, top_ips, {1: 0, 2: 1200})  # Left has no IP3: it refuses the move
+    with pytest.raises(HomeAssistantError, match="Masking Left"):
+        await _select(hass, "select.pair_preset", "4:3")
+    await _tick(hass, sim, 6)
+    assert hass.states.get("select.pair_preset").state == "unknown"
+
+
+async def test_just_commanded_preset_shown_before_motors_report(hass: HomeAssistant, sim) -> None:
+    await _setup_pair(hass, sim, *FAR_IPS)
+    coordinator = hass.config_entries.async_entries(DOMAIN)[0].runtime_data
+    with patch("custom_components.somfy_sdn_rs485.coordinator.PENDING_GRACE", 60):
+        await _select(hass, "select.pair_preset", "4:3")
+        # Pretend the motors haven't started yet: still parked at Full
+        for m in sim.motors.values():
+            m.target = None
+        await _tick(hass, sim)
+        assert hass.states.get("select.pair_preset").state == "4:3"  # not Full, not unknown
+        assert coordinator.current_group_ip(_group_id(hass.config_entries.async_entries(DOMAIN)[0], "Pair")) == 3
 
 
 async def test_preset_state_after_moving_outside_ha(hass: HomeAssistant, sim) -> None:
