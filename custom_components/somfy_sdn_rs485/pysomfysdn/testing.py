@@ -215,8 +215,8 @@ class SimMotor:
                     self.down = None if self.down is None else self.down - shift
                     self.ips = {i: p - shift for i, p in self.ips.items()}
                     self.pos = 0
-            elif func == sdn.LimitFunction.PULSES and tgt == sdn.Limit.DOWN and val > 0:
-                self.down = val
+            elif func == sdn.LimitFunction.PULSES:
+                return nack(0xFF)  # like the Sonesse 30: a limit given as a pulse count is refused ("busy")
             elif func == sdn.LimitFunction.JOG_PULSES:
                 if val < sdn.MIN_JOG_PULSES:
                     return nack(0x01)

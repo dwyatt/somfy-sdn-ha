@@ -33,8 +33,8 @@ Positions are encoder pulses counted from the up limit (0), increasing downward.
 
   Limits (changing the up limit moves the 0 reference, so pulse IPs shift with it)
     limit-jog ADDR up|down N         jog N pulses IGNORING the current limits, for adjusting them (N >= 10)
-    set-limit ADDR up|down --current set that limit at the current position
-    set-limit ADDR down --pulses C   set the down limit C pulses below the up limit
+    set-limit ADDR up|down           set that limit at the current position (move there first; the
+                                     motor refuses a limit given as a pulse count)
     delete-limits ADDR --yes         clear BOTH limits (and IPs); the motor must be re-limited
 
   Motor settings
@@ -50,6 +50,7 @@ Positions are encoder pulses counted from the up limit (0), increasing downward.
     groups ADDR                      group addresses in slots 1-16
     set-group ADDR SLOT 01.01.xx|none
                                      put the motor in a group (or clear the slot)
+    clear-groups ADDR --yes          empty all 16 group slots (keypad groups too)
     group-ip GROUP N                 send "go to IP N" to every motor in a group (no ACK; not in shell)
     group-stop GROUP                 stop every motor in a group (no ACK; not in shell)
 
@@ -78,7 +79,7 @@ from .protocol import IpFunction, Limit, LimitFunction, MoveOf, MoveTo, Msg
 NEEDS_ADDRESS = {
     "status", "limits", "ips", "label", "up", "down", "stop", "percent", "pulses", "jog", "ip",
     "next-ip", "set-ip", "delete-ip", "limit-jog", "set-limit", "delete-limits", "shell",
-    "info", "wink", "set-label", "speed", "direction", "groups", "set-group",
+    "info", "wink", "set-label", "speed", "direction", "groups", "set-group", "clear-groups",
 }  # fmt: skip
 
 
@@ -125,11 +126,7 @@ def add_commands(sub, *, with_address: bool) -> None:
     sp = cmd("limit-jog")
     sp.add_argument("direction", choices=["up", "down"])
     sp.add_argument("value", type=int)
-    sp = cmd("set-limit")
-    sp.add_argument("limit", choices=["up", "down"])
-    how = sp.add_mutually_exclusive_group(required=True)
-    how.add_argument("--current", action="store_true")
-    how.add_argument("--pulses", type=int)
+    cmd("set-limit").add_argument("limit", choices=["up", "down"])
     cmd("delete-limits").add_argument("--yes", action="store_true", help="confirm")
     for name in ("info", "wink", "groups"):
         cmd(name)
@@ -143,6 +140,7 @@ def add_commands(sub, *, with_address: bool) -> None:
     sp = cmd("set-group")
     sp.add_argument("slot", type=int)
     sp.add_argument("group", help="01.01.xx or 'none'")
+    cmd("clear-groups").add_argument("--yes", action="store_true", help="confirm")
     if with_address:
         cmd("shell")
         sp = cmd("group-ip")
@@ -300,12 +298,7 @@ async def execute(bus: SdnBus, args: argparse.Namespace, addr: bytes | None, *, 
             await command(Msg.SET_MOTOR_LIMITS, sdn.set_limits_data(LimitFunction.JOG_PULSES, target, args.value))
         case "set-limit":
             target = Limit.DOWN if args.limit == "down" else Limit.UP
-            if args.current:
-                data = sdn.set_limits_data(LimitFunction.CURRENT_POSITION, target)
-            elif target is Limit.UP:
-                raise SdnError("The up limit is the 0 reference: move there and use --current")
-            else:
-                data = sdn.set_limits_data(LimitFunction.PULSES, target, args.pulses)
+            data = sdn.set_limits_data(LimitFunction.CURRENT_POSITION, target)
             await command(Msg.SET_MOTOR_LIMITS, data, moves=False)
         case "delete-limits":
             if not args.yes:
@@ -371,6 +364,21 @@ async def execute(bus: SdnBus, args: argparse.Namespace, addr: bytes | None, *, 
                     print(f"slot {slot:<2}  error: {err}")
                     continue
                 print(f"slot {slot:<2}  {sdn.format_address(group) if group else '-'}")
+        case "clear-groups":
+            if not args.yes:
+                raise SdnError(
+                    "This empties all 16 group slots, including any a wall keypad uses. Re-run with --yes to confirm."
+                )
+            cleared = 0
+            for slot in range(1, sdn.GROUP_SLOTS + 1):
+                frame = await bus.request(addr, Msg.GET_GROUP_ADDR, Msg.POST_GROUP_ADDR, sdn.get_group_addr_data(slot))
+                _, group = sdn.parse_group_addr(frame.data)
+                if group is None:
+                    continue
+                await bus.command(addr, Msg.SET_GROUP_ADDR, sdn.group_addr_data(slot, None))
+                print(f"slot {slot:<2}  {sdn.format_address(group)} cleared")
+                cleared += 1
+            print(f"{cleared} slot(s) cleared" if cleared else "no groups set")
         case "set-group":
             group = None if args.group.lower() == "none" else sdn.parse_address(args.group)
             await command(Msg.SET_GROUP_ADDR, sdn.group_addr_data(args.slot, group), moves=False)

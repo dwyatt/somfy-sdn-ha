@@ -36,8 +36,6 @@ from .const import (
     IP_MODE_DELETE,
     IP_MODE_PERCENT,
     IP_MODE_PULSES,
-    LIMIT_MODE_CURRENT,
-    LIMIT_MODE_PULSES,
     SUBENTRY_PRESET_GROUP,
     parse_presets,
 )
@@ -445,21 +443,11 @@ class SdnCoordinator(DataUpdateCoordinator[dict[str, MotorState]]):
 
     # ---- limits
 
-    async def async_set_limit(self, address: str, limit: str, mode: str, value: int | None = None) -> None:
+    async def async_set_limit(self, address: str, limit: str) -> None:
+        """Set a limit at the motor's current position (it refuses a limit given as a pulse count)."""
         motor = self.motor(address)
         target = Limit.UP if limit == "up" else Limit.DOWN
-        if mode == LIMIT_MODE_CURRENT:
-            data = sdn.set_limits_data(LimitFunction.CURRENT_POSITION, target)
-        elif mode == LIMIT_MODE_PULSES:
-            if target is Limit.UP:
-                raise ServiceValidationError(
-                    "The up limit is the 0-pulse reference; move the shade there and use current_position"
-                )
-            if value is None or not 1 <= value <= 0xFFFF:
-                raise ServiceValidationError("Down limit in pulses must be 1-65535")
-            data = sdn.set_limits_data(LimitFunction.PULSES, target, value)
-        else:
-            raise ServiceValidationError(f"Unknown mode {mode}")
+        data = sdn.set_limits_data(LimitFunction.CURRENT_POSITION, target)
         try:
             await self._command([motor], Msg.SET_MOTOR_LIMITS, data, boost=False)
         finally:

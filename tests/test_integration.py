@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from homeassistant import config_entries
@@ -555,18 +556,24 @@ async def test_limits(hass: HomeAssistant, sim) -> None:
     with pytest.raises(ServiceValidationError):  # below the motor's 10-pulse minimum; can't be emulated
         await hass.services.async_call(DOMAIN, "limit_jog", {"entity_id": "cover.masking_bottom", "pulses": 5},
                                        blocking=True)
-    await hass.services.async_call(DOMAIN, "set_limit", {"entity_id": "cover.masking_bottom", "limit": "down",
-                                                         "mode": "current_position"}, blocking=True)
+    await hass.services.async_call(DOMAIN, "set_limit", {"entity_id": "cover.masking_bottom", "limit": "down"},
+                                   blocking=True)
+    assert last(bottom, 0x11).data == bytes([0x01, 0x00, 0, 0])  # always "at the current position"
     assert hass.states.get("cover.masking_bottom").attributes["down_limit_pulses"] == 3040
 
-    await hass.services.async_call(DOMAIN, "set_limit", {"entity_id": "cover.masking_bottom", "limit": "down",
-                                                         "mode": "pulses", "value": 2500}, blocking=True)
+    # Bring the limit in: move inside the travel, then set it there
+    await hass.services.async_call(DOMAIN, "move_to_pulses", {"entity_id": "cover.masking_bottom", "pulses": 2500},
+                                   blocking=True)
+    await _tick(hass, sim, 6)
+    await hass.services.async_call(DOMAIN, "set_limit", {"entity_id": "cover.masking_bottom", "limit": "down"},
+                                   blocking=True)
     assert bottom.down == 2500
     assert hass.states.get("cover.masking_bottom").attributes["down_limit_pulses"] == 2500
 
-    with pytest.raises(ServiceValidationError):
-        await hass.services.async_call(DOMAIN, "set_limit", {"entity_id": "cover.masking_bottom", "limit": "up",
-                                                             "mode": "pulses", "value": 10}, blocking=True)
+    # A pulse-count limit isn't offered any more (the motor refuses it)
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(DOMAIN, "set_limit", {"entity_id": "cover.masking_bottom", "limit": "down",
+                                                             "mode": "pulses", "value": 2000}, blocking=True)
 
 
 async def test_motor_settings_entities(hass: HomeAssistant, sim) -> None:

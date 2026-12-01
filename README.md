@@ -50,7 +50,7 @@ Most actions target one or more **covers**. `save_preset` targets a group's **Pr
 | `somfy_sdn_rs485.move_to_ip` | `ip` 1–16 | Move to one stored IP. |
 | `somfy_sdn_rs485.set_ip` | `ip`, `mode`, `value` | `mode`: `current_position`, `percent` (value 0–100), `pulses` (value), or `delete` (`ip: 0` deletes all IPs). |
 | `somfy_sdn_rs485.save_preset` | `preset` *or* `ip` | Stores the current position of **every motor in the group** as that preset's IP. |
-| `somfy_sdn_rs485.set_limit` | `limit` (up/down), `mode`, `value` | `current_position` for either limit, or `pulses` for the down limit only. |
+| `somfy_sdn_rs485.set_limit` | `limit` (up/down) | Sets that limit at the motor's current position. Move there first (`limit_jog` can go past a limit). |
 | `somfy_sdn_rs485.limit_jog` | `pulses` (signed) | Adjustment jog that **can move past the current limits**, for setting them. At least 10 pulses: the motor's minimum, and there is no absolute-move substitute past a limit. |
 | `somfy_sdn_rs485.read_settings` | | Re-reads limits, stored IPs, speeds, direction and label. This also happens automatically at startup and after every change. |
 
@@ -156,8 +156,7 @@ sdn> set-ip 2 --current    store here as IP2
 sdn> set-ip 3 --pulses 1777
 sdn> delete-ip 6
 sdn> limit-jog down 40     move past the current down limit (10 pulses minimum)
-sdn> set-limit down --current
-sdn> set-limit down --pulses 3040
+sdn> set-limit down        set the down limit here (limits are always set at the current position)
 sdn> limits
 sdn> ips
 sdn> q
@@ -179,6 +178,7 @@ python3 tools/sdn_cli.py "$URL" speed 0B.11.01 --slow 10    # change only the sp
 python3 tools/sdn_cli.py "$URL" direction 0B.11.01          # standard or reversed
 python3 tools/sdn_cli.py "$URL" groups 0B.11.01             # SDN group addresses in slots 1-16 (experimental)
 python3 tools/sdn_cli.py "$URL" set-group 0B.11.01 1 01.01.20   # or "none" to clear the slot
+python3 tools/sdn_cli.py "$URL" clear-groups 0B.11.01 --yes # empty all 16 slots (keypad groups too)
 python3 tools/sdn_cli.py "$URL" group-ip 01.01.20 2         # every motor in the SDN group to IP2
 python3 tools/sdn_cli.py "$URL" group-stop 01.01.20
 ```
@@ -186,6 +186,7 @@ python3 tools/sdn_cli.py "$URL" group-stop 01.01.20
 - SDN groups (experimental) are stored in the motors and are separate from the integration's preset groups. Their addresses have the form `01.01.xx`. A group command reaches only the motors in that group and gets no acknowledgement, so check positions with `status` afterwards.
 - The Sonesse 30 has one rolling speed for both directions, plus a separate slow speed. The protocol has separate up and down speed fields, but the motor uses the up value for both directions and ignores the down value.
 - `direction ... reversed --yes` changes which way the motor turns. It keeps the speeds, limits and IPs, but swaps the up and down limits and mirrors each IP across the travel. For example, with limits 0/1000, an IP at 750 pulses becomes 250. The CLI asks for `--yes` and prints the limits and IPs afterwards.
+- `clear-groups` empties every slot, including ones set by Home Assistant's *SDN group* presets. Saving such a preset group again writes its address back; switch the group to *Unicast* to remove it for good.
 - All of these except `group-ip` and `group-stop` also work in the `shell`.
 
 ## 4. Install the integration
@@ -274,10 +275,10 @@ The jog buttons, `jog` and `move_to_pulses` all stay inside the current limits. 
   data: { pulses: 40 }
 - action: somfy_sdn_rs485.set_limit
   target: { entity_id: cover.masking_bottom }
-  data: { limit: down, mode: current_position }
+  data: { limit: down }
 ```
 
-To bring a limit in, either jog inside it and use `current_position`, or set the down limit directly: `{limit: down, mode: pulses, value: 2950}`.
+To bring a limit in, move inside it (for example `move_to_pulses` with `pulses: 2950`), wait for it to stop, then call `set_limit`. Limits are always set at the motor's current position: the Sonesse 30 refuses a limit given as a pulse count (`NACK: busy`), so neither the service nor the CLI offers that.
 
 Be careful with limits:
 

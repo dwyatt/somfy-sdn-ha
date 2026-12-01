@@ -254,3 +254,39 @@ async def test_reversing_direction_swaps_limits_and_mirrors_ips():
     frame = await bus.request(top, Msg.GET_MOTOR_ROLLING_SPEED, Msg.POST_MOTOR_ROLLING_SPEED)
     assert sdn.parse_rolling_speed(frame.data) == sdn.RollingSpeed(28, 28, 16)  # speeds untouched
     await bus.close()
+
+
+@pytest.mark.asyncio
+async def test_limit_by_pulses_refused_like_hardware():
+    sim, bus = await _bus()
+    top = sdn.parse_address("0B.11.01")
+    with pytest.raises(SdnNack) as err:
+        await bus.command(top, Msg.SET_MOTOR_LIMITS, sdn.set_limits_data(sdn.LimitFunction.PULSES, sdn.Limit.DOWN, 900))
+    assert err.value.code == 0xFF  # "busy", as the Sonesse 30 answers
+    assert sim.motors[top].down == 3000
+    await bus.close()
+
+
+@pytest.mark.asyncio
+async def test_cli_clear_groups(capsys):
+    from custom_components.somfy_sdn_rs485.pysomfysdn import cli
+    from custom_components.somfy_sdn_rs485.pysomfysdn.bus import SdnError
+
+    sim, bus = await _bus()
+    top = sdn.parse_address("0B.11.01")
+    sim.motors[top].groups = {1: sdn.parse_address("01.01.01"), 5: sdn.parse_address("01.01.07")}
+
+    args = cli.build_parser().parse_args(["sim://", "clear-groups", "0B.11.01"])
+    with pytest.raises(SdnError, match="--yes"):
+        await cli.execute(bus, args, top, wait=False)
+    assert len(sim.motors[top].groups) == 2  # untouched without confirmation
+
+    args = cli.build_parser().parse_args(["sim://", "clear-groups", "0B.11.01", "--yes"])
+    await cli.execute(bus, args, top, wait=False)
+    assert sim.motors[top].groups == {}
+    out = capsys.readouterr().out
+    assert "01.01.01 cleared" in out and "01.01.07 cleared" in out and "2 slot(s) cleared" in out
+
+    await cli.execute(bus, args, top, wait=False)
+    assert "no groups set" in capsys.readouterr().out
+    await bus.close()

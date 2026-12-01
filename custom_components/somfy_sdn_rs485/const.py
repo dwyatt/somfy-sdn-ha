@@ -49,10 +49,6 @@ IP_MODE_PULSES = "pulses"
 IP_MODE_DELETE = "delete"
 IP_MODES = (IP_MODE_CURRENT, IP_MODE_PERCENT, IP_MODE_PULSES, IP_MODE_DELETE)
 
-LIMIT_MODE_CURRENT = "current_position"
-LIMIT_MODE_PULSES = "pulses"
-LIMIT_MODES = (LIMIT_MODE_CURRENT, LIMIT_MODE_PULSES)
-
 
 def parse_presets(text: str) -> dict[int, str]:
     """Parse lines of ``<IP index>: <name>`` into {index: name}."""

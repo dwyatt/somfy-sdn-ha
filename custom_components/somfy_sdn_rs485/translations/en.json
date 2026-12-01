@@ -136,12 +136,6 @@
         "up": "Up limit",
         "down": "Down limit"
       }
-    },
-    "limit_mode": {
-      "options": {
-        "current_position": "Current position",
-        "pulses": "Pulses from up limit (down limit only)"
-      }
     }
   },
   "entity": {
@@ -253,19 +247,11 @@
     },
     "set_limit": {
       "name": "Set motor limit",
-      "description": "Sets an SDN motor's up or down end limit. The up limit is the 0-pulse reference, so changing it shifts all pulse positions.",
+      "description": "Sets an SDN motor's up or down end limit at its current position. Move it there first (use Limit adjustment jog to go past a limit). The up limit is the 0-pulse reference, so changing it shifts all pulse positions.",
       "fields": {
         "limit": {
           "name": "Limit",
-          "description": "Which limit to set."
-        },
-        "mode": {
-          "name": "Mode",
-          "description": "Current position, or a pulse count from the up limit (down limit only)."
-        },
-        "value": {
-          "name": "Value",
-          "description": "Down limit in pulses, for the pulses mode."
+          "description": "Which limit to set at the current position."
         }
       }
     },

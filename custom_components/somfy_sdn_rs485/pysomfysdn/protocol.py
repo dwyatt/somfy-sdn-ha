@@ -102,7 +102,7 @@ class LimitFunction(IntEnum):
 
     DELETE = 0x00  # clears BOTH limits
     CURRENT_POSITION = 0x01
-    PULSES = 0x02  # position in pulses from the up limit
+    PULSES = 0x02  # position in pulses from the up limit; refused by the Sonesse 30 (NACK busy), not used
     JOG_MS = 0x04  # adjustment jog, 10 ms units
     JOG_PULSES = 0x05  # adjustment jog, pulses
 

@@ -24,7 +24,6 @@ from .const import (
     ATTR_PULSES,
     ATTR_VALUE,
     IP_MODES,
-    LIMIT_MODES,
     SERVICE_JOG,
     SERVICE_LIMIT_JOG,
     SERVICE_MOVE_TO_IP,
@@ -67,8 +66,6 @@ async def async_setup_entry(
         SERVICE_SET_LIMIT,
         {
             vol.Required(ATTR_LIMIT): vol.In(["up", "down"]),
-            vol.Required(ATTR_MODE): vol.In(LIMIT_MODES),
-            vol.Optional(ATTR_VALUE): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
         },
         "async_set_limit",
     )
@@ -161,8 +158,8 @@ class SdnCover(SdnMotorEntity, CoverEntity):
     async def async_set_ip(self, ip: int, mode: str, value: int | None = None) -> None:
         await self.coordinator.async_set_ip(self.motor.address, ip, mode, value)
 
-    async def async_set_limit(self, limit: str, mode: str, value: int | None = None) -> None:
-        await self.coordinator.async_set_limit(self.motor.address, limit, mode, value)
+    async def async_set_limit(self, limit: str) -> None:
+        await self.coordinator.async_set_limit(self.motor.address, limit)
 
     async def async_limit_jog(self, pulses: int) -> None:
         await self.coordinator.async_limit_jog(self.motor.address, pulses)
